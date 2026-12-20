@@ -139,7 +139,7 @@ python tools/acoustic_calc.py hole --volume 20 --target 98 --top 4
 
 Arduino Mega 구성에서는 펌웨어가 자동으로 나눕니다. `SPLIT_NOTE`(기본 G3)보다 낮은 음은 베이스 통 모터, 높은 음은 멜로디 통 모터에 배정됩니다.
 특정 파트를 음높이와 상관없이 베이스 통으로 보내려면 `config.h`의 `BASS_CHANNEL_MASK`에 그 MIDI 채널을 지정하세요.
-3030 프로파일로 만든 시제품 구성은 [prototype/](prototype/) 의 3D 그림을, 재단 목록과 조립 도면은 [build/](build/) 를 참고하세요.
+나무만으로 만드는 시제품 구성(베이스 통은 평평하게, 멜로디 통은 쐐기 받침 위 약 20°, 전자부 판은 따로)은 [prototype/](prototype/) 의 3D 그림을, 재단 목록과 조립 도면은 [build/](build/) 를 참고하세요.
 
 ---
 

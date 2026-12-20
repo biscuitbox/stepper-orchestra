@@ -1,208 +1,127 @@
 #!/usr/bin/env python3
-"""Stepper Orchestra 조립 도면 생성기.
+"""Stepper Orchestra 조립 도면 생성기 (나무 울림통 버전).
 
-3030 프로파일·판재 재단 목록, 막대/합판 배치, 가공·조립 도면(A3 6장)을
-drawings.html 하나로 만듭니다. 치수는 docs/prototype/scene.js 와 같습니다.
+합판·각재 재단 목록, 합판/각재 배치, 가공·조립 도면(A3 5장)을 drawings.html
+하나로 만들고 README.md 도 함께 고칩니다. 치수는 docs/prototype/scene.js 와 같습니다.
 
-    python3 make_drawings.py                 # 2000 mm 막대 기준
-    python3 make_drawings.py --stock 1000    # 가진 막대 길이가 다를 때
-    python3 make_drawings.py --list          # 재단 목록만 터미널에 출력
+    python3 make_drawings.py           # drawings.html + README.md
+    python3 make_drawings.py --list    # 재단 목록만 터미널에 출력
 """
 import argparse
 import html
 import math
 import os
+import sys
 
 OUT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(OUT, "..", "..", "tools"))
+from acoustic_calc import helmholtz_hz  # noqa: E402
+
 TODAY = "2026-12-20"
 
 # ---------------------------------------------------------------------------
 # 설계 치수 (mm) — docs/prototype/scene.js 와 같은 값
 # ---------------------------------------------------------------------------
-P = 30                       # 3030 프로파일
-T = 12                       # 벽판·바닥판 합판 두께
-W, D = 500, 360              # 울림통 바깥 크기
-FW, FD = W - 2 * T, D - 2 * T          # 프레임 바깥 476 x 336
-RING_W, RING_D = FW, FD - 2 * P        # 링 가로 476, 링 세로 276
-TILT = math.radians(25)
-Y0 = 130                     # 울림통 앞-아래 모서리 높이
-PAD = 15                     # 울림통 바닥 고무발 높이
-FEET = 15                    # 거치대 고무발 높이
-GAP = 60                     # 두 울림통 사이
-BRIDGE, BB = 120, 50         # 브리지 길이, 볼트 위치 ±50
-PLATE = (140, 30, 3)         # 브리지 받침판
-TOP_X = [round(27 + i * 446 / 7) for i in range(8)]    # 상판·바닥판 볼트 (가로)
-TOP_D = [round(27 + i * 306 / 5) for i in range(6)]    # 상판·바닥판 볼트 (깊이)
-FRONT_X = [round(27 + i * 446 / 6) for i in range(7)]  # 앞판·뒤판 볼트 (가로)
-SIDE_D = [60, 132, 204, 276]                            # 옆판 볼트 (깊이)
-PADS = [(60, 50), (440, 50), (60, 320), (440, 320)]     # 고무발 (x, 앞에서 d)
-LUG_X, LUG_D, LUG = [110, 390], 59, 40                  # 걸림 브래킷
+T = 12                        # 벽판·바닥판 합판 두께
+W, D = 500, 360               # 울림통 바깥 크기 (상판·바닥판 크기)
+IW, ID = W - 2 * T, D - 2 * T # 안쪽 476 x 336 (옆판 길이 = ID)
+LIN = 20                      # 상판 받침 테두리 각재 20 x 20
+FREE = T + LIN                # 상판이 자유롭게 진동하는 영역의 시작 (끝에서 32)
+FOOT = 15                     # 고무발 높이
+GAP = 60                      # 두 울림통 사이
+BRIDGE, BB, BS = 120, 50, 30  # 나무 브리지 길이, 나사 위치 ±50, 단면 30 x 30
+PLATE = (140, 30, 3)          # 브리지 받침판 (상판 안쪽)
+INS_X = [round(22 + i * 456 / 7) for i in range(8)]   # 상판 볼트 = 테두리 각재 중심선(끝에서 22)
+INS_D = [round(22 + i * 316 / 5) for i in range(6)]
+FEET = [(40, 40), (460, 40), (40, 320), (460, 320)]  # 고무발 (x, 앞에서 d)
+
+# 쐐기 받침 (멜로디 통): 18 mm 합판 300 x 150 을 대각선으로 잘라 2개
+WEDGE_L, WEDGE_F, WEDGE_R = 300, 20, 130
+TILT = math.atan2(WEDGE_R - WEDGE_F, WEDGE_L)       # ≈ 20.1°
+WEDGE_X = [100, 400]                                  # 쐐기 중심 (울림통 x 기준)
+K18 = 18
+LIP_L, LIP_H = WEDGE_X[1] - WEDGE_X[0] + K18, 40     # 앞 턱 · 뒤 연결대 318 x 40
+RUB = 3                                               # 고무 테이프
+U0 = 9                                                # 울림통 앞 모서리 ↔ 앞 턱 뒷면
 
 CABS = [
-    dict(key="bass", name="베이스 울림통", Hf=180, topT=4, hole=65, hc=(390, 180), f=80,
-         motors=[(150, 110), (320, 110), (180, 250), (350, 250)]),
-    dict(key="melody", name="멜로디 울림통", Hf=60, topT=3, hole=80, hc=(110, 180), f=170,
-         motors=[(350, 110), (180, 110), (320, 250), (150, 250)]),
+    dict(key="bass", name="베이스 울림통", Hw=180, topT=4, hole=70, hc=(390, 180), target=80,
+         motors=[(150, 110), (320, 110), (180, 250), (350, 250)], base=4),
+    dict(key="melody", name="멜로디 울림통", Hw=50, topT=3, hole=80, hc=(110, 180), target=170,
+         motors=[(350, 110), (180, 110), (320, 250), (150, 250)], base=0),
 ]
+ELEC = (360, 240)             # 전자부 판
 
 
-def post_len(c):
-    return c["Hf"] - 2 * P
-
-
-def wall_rows(c):
-    return [15, c["Hf"] - 15]
-
-
-def post_ys(c):
-    return [65, 115] if post_len(c) > 0 else []
+def lining(c):
+    """테두리 각재: 앞·뒤 IW, 옆 ID - 2*LIN. 모서리 블록: Hw - LIN."""
+    return [(IW, 2), (ID - 2 * LIN, 2)], c["Hw"] - LIN
 
 
 def volume_l(c):
-    prof = 2 * (2 * RING_W + 2 * RING_D) + 4 * max(0, post_len(c))
-    return (FW * FD * c["Hf"] - 700 * prof) / 1e6
+    lin = LIN * LIN * (2 * IW + 2 * (ID - 2 * LIN))
+    blocks = 4 * LIN * LIN * (c["Hw"] - LIN)
+    return (IW * ID * c["Hw"] - lin - blocks) / 1e6
 
 
-def front_holes(c):
-    h = [(x, y) for y in wall_rows(c) for x in FRONT_X]
-    h += [(x, y) for x in (27, W - 27) for y in post_ys(c)]
+def res_hz(c):
+    return helmholtz_hz(volume_l(c), c["hole"], c["topT"])
+
+
+def top_holes():
+    h = [(x, d) for d in (INS_D[0], INS_D[-1]) for x in INS_X]
+    h += [(x, d) for x in (INS_X[0], INS_X[-1]) for d in INS_D[1:-1]]
     return h
 
 
-def side_holes(c):
-    h = [(d, y) for y in wall_rows(c) for d in SIDE_D]
-    h += [(d, y) for d in (15, FD - 15) for y in post_ys(c)]
-    return h
+def box_world(d, yl, zE, yE):
+    """기울어진 울림통 로컬 (앞에서 깊이 d, 바닥에서 높이 yl) → 옆면 (z, y)."""
+    co, si = math.cos(TILT), math.sin(TILT)
+    return (zE + yl * si - d * co, yE + yl * co + d * si)
 
 
-def plate_holes():
-    h = [(x, d) for d in (TOP_D[0], TOP_D[-1]) for x in TOP_X]
-    h += [(x, d) for x in (TOP_X[0], TOP_X[-1]) for d in TOP_D[1:-1]]
-    return h
+Y_EDGE = WEDGE_F + U0 * math.tan(TILT) + RUB / math.cos(TILT)   # 울림통 앞 모서리 높이
 
-
-# 거치대
-TAN = math.tan(TILT)
-XL, XM, XR = -45, W + GAP / 2, 2 * W + GAP + 45
-XMIN, XMAX = XL - P / 2, XR + P / 2
-ZF, ZR, ZB = -45, -290, -335      # 앞 가로대, 뒤 가로대, 바닥 뒤 가로대 (중심 z)
-RAIL_Z = (-320, 20)               # 바닥 레일 z 범위
-
-
-def bottom_at(z):
-    return Y0 - z * TAN
-
-
-Y_FRONT = bottom_at(ZF) - PAD - P / 2
-Y_REAR = bottom_at(ZR) - PAD - P / 2
-FLOOR_Y = FEET + P / 2
-FPOST = round(Y_FRONT - P / 2 - (FLOOR_Y + P / 2))
-RPOST = round(Y_REAR - P / 2 - (FLOOR_Y + P / 2))
-CROSS = round(XMAX - XMIN)
-RAIL = RAIL_Z[1] - RAIL_Z[0]
-SHELF = (CROSS - 40, 180)
-
-PROFILES = [
-    ("A", RING_W, 8, "울림통 링 가로", "베이스 4 · 멜로디 4"),
-    ("B", RING_D, 8, "울림통 링 세로", "베이스 4 · 멜로디 4"),
-    ("C", post_len(CABS[0]), 4, "베이스 통 기둥", ""),
-    ("D", BRIDGE, 8, "모터 브리지", "통마다 4"),
-    ("E", CROSS, 3, "거치대 가로대", "앞 위 · 뒤 위 · 뒤 바닥"),
-    ("F", RAIL, 3, "거치대 바닥 레일", ""),
-    ("G", RPOST, 3, "거치대 뒤 기둥", ""),
-    ("H", FPOST, 3, "거치대 앞 기둥", ""),
+PLY = [  # 기호, 가로, 세로, 두께, 수량, 이름, 도면
+    ("W1", W, CABS[0]["Hw"], 12, 2, "베이스 앞판·뒤판", "2"),
+    ("W2", ID, CABS[0]["Hw"], 12, 2, "베이스 옆판", "2"),
+    ("W3", W, CABS[1]["Hw"], 12, 2, "멜로디 앞판·뒤판", "2"),
+    ("W4", ID, CABS[1]["Hw"], 12, 2, "멜로디 옆판", "2"),
+    ("W5", W, D, 12, 2, "바닥판 (두 통 같음)", "4"),
+    ("W6", ELEC[0], ELEC[1], 12, 1, "전자부 판", "5"),
+    ("K1", WEDGE_L, 150, 18, 1, "쐐기 (대각선으로 잘라 2개)", "4"),
+    ("K2", LIP_L, LIP_H, 18, 2, "쐐기 받침 앞 턱 · 뒤 연결대", "4"),
+    ("T1", W, D, 4, 1, "베이스 상판", "3"),
+    ("T2", W, D, 3, 1, "멜로디 상판", "3"),
+    ("T3", PLATE[0], PLATE[1], 3, 8, "브리지 받침판", "3"),
 ]
-PCOLOR = {"A": "#93c5fd", "B": "#a5b4fc", "C": "#c4b5fd", "D": "#fca5a5",
-          "E": "#86efac", "F": "#fde68a", "G": "#fdba74", "H": "#f9a8d4"}
-
-WOOD = [  # 기호, 가로, 세로, 두께, 수량, 이름, 도면
-    ("W1", W, CABS[0]["Hf"], 12, 2, "베이스 앞판·뒤판", "5"),
-    ("W2", FD, CABS[0]["Hf"], 12, 2, "베이스 옆판", "5"),
-    ("W3", W, CABS[1]["Hf"], 12, 2, "멜로디 앞판·뒤판", "5"),
-    ("W4", FD, CABS[1]["Hf"], 12, 2, "멜로디 옆판", "5"),
-    ("W5", W, D, 12, 2, "바닥판 (두 통 같음)", "5"),
-    ("W6", SHELF[0], SHELF[1], 12, 1, "전자부 선반", "6"),
-    ("T1", W, D, 4, 1, "베이스 상판", "4"),
-    ("T2", W, D, 3, 1, "멜로디 상판", "4"),
-    ("T3", PLATE[0], PLATE[1], 3, 8, "브리지 받침판", "4"),
+_lin_b, _blk_b = lining(CABS[0])
+_lin_m, _blk_m = lining(CABS[1])
+STICKS = [  # 기호, 길이, 수량, 단면, 이름
+    ("L1", IW, 4, "20×20", "상판 받침 테두리 (앞·뒤)"),
+    ("L2", ID - 2 * LIN, 4, "20×20", "상판 받침 테두리 (옆)"),
+    ("L3", _blk_b, 4, "20×20", "베이스 모서리 블록"),
+    ("L4", _blk_m, 4, "20×20", "멜로디 모서리 블록"),
+    ("B", BRIDGE, 8, "30×30", "모터 브리지 (단단한 나무)"),
 ]
+SCOLOR = {"L1": "#f6d9a8", "L2": "#eec88a", "L3": "#e3b673", "L4": "#d9a55f", "B": "#c08a52"}
 
 
-# ---------------------------------------------------------------------------
-# 하드웨어 수량
-# ---------------------------------------------------------------------------
 def hardware():
-    br_bass = 8 + 2 * 4                 # 링 모서리 8 + 기둥 위·아래 8
-    br_mel = 8                          # 링 모서리 8 (+ 연결 플레이트 4)
-    br_stand = 15 * 2                   # 접합부 15곳 x 2
-    plates = 4
-    brackets = br_bass + br_mel + br_stand
-    wall = sum(2 * len(front_holes(c)) + 2 * len(side_holes(c)) for c in CABS)
-    topb = 2 * len(plate_holes())       # 상판 두 장
-    botb = 2 * len(plate_holes())       # 바닥판 두 장
-    bridge = 8 * 4                      # 아래 2 (상판 고정) + 위 2 (모터 브래킷)
-    feet = 6
-    tnut = brackets * 2 + plates * 2 + wall + topb + botb + bridge + feet
+    ins = 2 * len(top_holes())
     return [
-        ("3030 코너 브래킷 (L, 28×28 전후)", brackets, f"울림통 베이스 {br_bass} · 멜로디 {br_mel} · 거치대 {br_stand}"),
-        ("3030 일자 연결 플레이트 (2홀)", plates, "멜로디 통 위·아래 링 연결"),
-        ("M6 T너트 (3030용, 롤인 또는 드롭인)", tnut, "여유 포함 약 %d개 준비" % (math.ceil(tnut * 1.1 / 50) * 50)),
-        ("M6 × 12 볼트", brackets * 2 + plates * 2 + topb + 8 * 2, "브래킷 · 상판 · 모터 브래킷"),
-        ("M6 × 20 볼트 + 와셔", wall + botb, "12 mm 벽판 · 바닥판"),
-        ("M6 × 16 볼트", 8 * 2, "브리지 (상판 안쪽에서 위로)"),
-        ("M6 큰 와셔 (Ø18 전후)", topb + 8 * 2, "얇은 상판용"),
-        ("고무발 Ø20 × 15, M6 볼트형", 8 + 6, "울림통 바닥 8 (+ 너트) · 거치대 6"),
-        ("L앵글 40 × 40 × 20 (두께 2~3)", 4, "걸림 브래킷 + 나무나사 4×10 8개 + 고무 테이프"),
+        ("나사 인서트 M5 (목재용)", ins, "테두리 각재에 박음 · 상판 볼트용"),
+        ("M5 × 16 볼트 + 큰 와셔", ins, "상판 고정 (떼었다 붙일 수 있음)"),
+        ("나무나사 3.5 × 30", 60, "상자 조립, 약 60개 (구멍 Ø2.5 먼저 뚫기)"),
+        ("나무나사 4 × 30", 8 * 2, "브리지: 상판 안쪽에서 위로"),
+        ("나무나사 4 × 16", 8 * 2, "모터 L브래킷 → 브리지"),
         ("NEMA17 L 마운트 브래킷", 8, "M3 × 8 볼트 32개 (모터 고정)"),
-        ("목공 본드 · 실리콘 실란트", 1, "받침판 접착 · 홈 끝/틈 막기"),
+        ("고무발 Ø20 × 15 (나사형)", 8 + 4, "울림통 8 · 전자부 판 4"),
+        ("EPDM 고무 테이프 3 mm", 1, "쐐기 받침 경사면 · 앞 턱"),
+        ("M3 서포트(스페이서) + 볼트", 12, "Mega · 드라이버 보드"),
+        ("접착식 케이블 클립 (펠트 붙은 것)", 20, "상판 위 모터 선 정리"),
+        ("목공 본드", 1, "상자 이음매 전부 · 받침판 · 테두리"),
     ]
-
-
-# ---------------------------------------------------------------------------
-# 재단 배치
-# ---------------------------------------------------------------------------
-def profile_list(stock):
-    """막대가 E보다 짧으면 E를 가운데 기둥 위에서 둘로 나눕니다 (일자 플레이트로 이음)."""
-    if CROSS + 5 <= stock:
-        return PROFILES
-    half = CROSS // 2
-    return [(("E", half, 6, "거치대 가로대 반쪽", "가운데 기둥 위에서 이음") if k == "E" else (k, L, q, n, m))
-            for k, L, q, n, m in PROFILES]
-
-
-def cut_plan(stock, kerf=3, trim=5):
-    pieces = sorted([(L, k) for k, L, n, *_ in profile_list(stock) for _ in range(n)], reverse=True)
-    if pieces[0][0] + trim > stock:
-        return None
-    bars = []
-    for L, k in pieces:
-        for b in bars:
-            if b["used"] + kerf + L <= stock - trim:
-                b["parts"].append((k, L))
-                b["used"] += kerf + L
-                break
-        else:
-            bars.append({"parts": [(k, L)], "used": trim + L})
-    return bars
-
-
-def sheet_plan(pieces, sw, sh, kerf=4):
-    """단순 선반(shelf) 배치. pieces = [(기호, w, h)], 긴 변을 가로로."""
-    items = sorted([(max(w, h), min(w, h), k) for k, w, h in pieces], key=lambda t: (-t[1], -t[0]))
-    rows, placed = [], []
-    for w, h, k in items:
-        for r in rows:
-            if r["h"] >= h and r["x"] + w <= sw:
-                placed.append((k, r["x"], r["y"], w, h))
-                r["x"] += w + kerf
-                break
-        else:
-            y = sum(r["h"] + kerf for r in rows)
-            if y + h > sh:
-                raise SystemExit("판재가 한 장에 들어가지 않습니다")
-            rows.append({"y": y, "h": h, "x": w + kerf})
-            placed.append((k, 0, y, w, h))
-    return placed, sum(r["h"] + kerf for r in rows)
 
 
 # ---------------------------------------------------------------------------
@@ -382,560 +301,485 @@ def ordinate(v, holes_axis, axis, base, side, size=2.3, extra=0):
             s.text(x2 + side * 0.6, y + size * 0.36, f"{val:g}", size, "start" if side > 0 else "end", cls="dimt")
 
 
+def cut_plan(items, stock, kerf=3, trim=5):
+    """items = [(기호, 길이, 수량)] → 막대별 배치 (first-fit decreasing)."""
+    pieces = sorted([(L, k) for k, L, q in items for _ in range(q)], reverse=True)
+    if pieces[0][0] + trim > stock:
+        return None
+    bars = []
+    for L, k in pieces:
+        for b in bars:
+            if b["used"] + kerf + L <= stock - trim:
+                b["parts"].append((k, L))
+                b["used"] += kerf + L
+                break
+        else:
+            bars.append({"parts": [(k, L)], "used": trim + L})
+    return bars
+
+
+def sheet_plan(pieces, sw, sh, kerf=4):
+    """단순 선반(shelf) 배치. pieces = [(기호, w, h)], 긴 변을 가로로."""
+    items = sorted([(max(w, h), min(w, h), k) for k, w, h in pieces], key=lambda t: (-t[1], -t[0]))
+    rows, placed = [], []
+    for w, h, k in items:
+        for r in rows:
+            if r["h"] >= h and r["x"] + w <= sw:
+                placed.append((k, r["x"], r["y"], w, h))
+                r["x"] += w + kerf
+                break
+        else:
+            y = sum(r["h"] + kerf for r in rows)
+            if y + h > sh:
+                raise SystemExit("판재가 한 장에 들어가지 않습니다")
+            rows.append({"y": y, "h": h, "x": w + kerf})
+            placed.append((k, 0, y, w, h))
+    return placed, sum(r["h"] + kerf for r in rows)
+
+
+def notes(s, x, y, lines, w_head=3.0, w_body=2.75):
+    for t in lines:
+        body = t.startswith("·") or t.startswith(" ")
+        s.text(x, y, t, w_body if body else w_head, bold=bool(t) and not body)
+        y += 5.2 if t else 2.6
+    return y
+
+
 # ---------------------------------------------------------------------------
-# 도면 1: 3030 재단 목록
+# 도면 1: 재단 목록
 # ---------------------------------------------------------------------------
-def sheet_profiles(stock, n, N):
+def sheet_cuts(n, N):
     s = Svg()
-    s.frame(n, N, "3030 프로파일 재단 목록", "막대 배치 축척 약 1:9")
-    plist = profile_list(stock)
-    total = sum(L * q for _, L, q, *_ in plist)
-    rows = [[k, f"{L}", f"{q}", name, note] for k, L, q, name, note in plist]
-    y = s.table(14, 28, [(14, "기호"), (22, "길이"), (14, "수량"), (40, "용도"), (46, "비고")], rows)
-    s.text(14, y + 6, f"합계 {sum(q for _, _, q, *_ in plist)}개 · 총 길이 {total / 1000:.2f} m (톱날 손실 제외)", 3.2, bold=True)
-    for i, (k, *_r) in enumerate(plist):
-        s.add(f'<rect x="21.5" y="{f(28 + 6.2 * (i + 1) + 1.4)}" width="3.6" height="3.4" fill="{PCOLOR[k]}" stroke="#111" stroke-width=".2"/>')
-    notes = [
-        "자르는 법",
-        "· 길이 공차 ±0.5 mm, 끝면은 직각(±0.5°). 같은 기호는 스톱을 한 번 맞춰서 연달아 자르면 길이가 똑같습니다.",
-        "· A·B는 링의 마주 보는 변이라 길이가 같아야 틀이 직사각형이 됩니다. 조립 후 대각선 길이가 같은지 확인하세요.",
-        "· 자른 끝면의 버(거스러미)는 줄로 제거. 홈 끝은 나중에 실리콘이나 엔드캡으로 막습니다(울림통 공기 누설 방지).",
-        "· 쇼핑몰 '주문 재단'을 쓰면 표 그대로 주문하면 됩니다(대부분 ±0.5 mm).",
+    s.frame(n, N, "재단 목록 (합판 · 각재)", "합판 배치 1:12")
+    s.text(14, 30, "합판", 3.6, bold=True)
+    rows = [[k, f"{w} × {h}", f"{t}", f"{q}", name, dno] for k, w, h, t, q, name, dno in PLY]
+    y = s.table(14, 33, [(13, "기호"), (28, "크기"), (14, "두께"), (13, "수량"), (52, "이름"), (14, "도면")], rows, size=2.8, rh=5.8)
+    s.text(14, y + 9, "각재", 3.6, bold=True)
+    rows = [[k, f"{L}", f"{q}", sec, name] for k, L, q, sec, name in STICKS]
+    y = s.table(14, y + 12, [(13, "기호"), (20, "길이"), (13, "수량"), (18, "단면"), (70, "이름")], rows, size=2.8, rh=5.8)
+    y = notes(s, 14, y + 10, [
+        "주문할 때",
+        "· 합판은 목재상 재단 서비스에 위 표를 그대로 주면 됩니다(공차 ±0.5 mm, 모서리 직각). 직접 자를 것은 없습니다.",
+        "· 각재도 대부분 길이대로 잘라 줍니다. 직접 자른다면 직각 톱 가이드(마이터 박스)를 쓰세요.",
+        "· K1은 300 × 150 직사각형으로 받은 뒤 도면 4의 선대로 한 번 비스듬히 자르면 쐐기 2개가 됩니다.",
         "",
-        "길이를 정한 근거",
-        f"· A {RING_W} = 울림통 가로 {W} − 합판 2 × {T}.  B {RING_D} = 깊이 {D} − 2 × {T} − 2 × {P} (A 사이에 끼움).",
-        f"· C {post_len(CABS[0])} = 베이스 프레임 높이 {CABS[0]['Hf']} − 2 × {P}. 멜로디 통(프레임 60)은 위·아래 링을 바로 포개서 기둥이 없습니다.",
-        f"· E {CROSS} = 울림통 {W} × 2 + 사이 {GAP} + 양쪽 기둥 바깥까지 2 × 60.",
-        f"· G {RPOST}, H {FPOST}: 25° 경사 + 고무발 {PAD} mm 기준 계산값. 가로대는 기둥 위에 얹습니다.",
-    ]
-    yy = y + 16
-    for t in notes:
-        s.text(14, yy, t, 3.0 if not t.startswith("·") else 2.75, bold=(t and not t.startswith("·")))
-        yy += 5.4 if t else 3
-    # 막대 배치
-    bx, by = 210, 28
-    plan = cut_plan(stock)
-    s.text(bx, by + 2, f"막대 배치 — {stock} mm 막대, 톱날 3 mm, 끝 정리 5 mm", 3.4, bold=True)
-    if plan is None:
-        s.text(bx, by + 10, f"{stock} mm 막대는 너무 짧습니다.", 3)
-        return s
-    k = 190 / stock
-    y = by + 9
-    for i, b in enumerate(plan):
-        s.text(bx - 1.5, y + 4.6, f"{i + 1}", 3, "end", bold=True)
-        s.rect(bx, y, stock * k, 7, "th")
-        x = bx
-        for key, L in b["parts"]:
-            s.add(f'<rect x="{f(x)}" y="{f(y)}" width="{f(L * k)}" height="7" fill="{PCOLOR[key]}" stroke="#111" stroke-width=".25"/>')
-            lab = f"{key} {L}" if L * k > 13 else key
-            s.text(x + L * k / 2, y + 4.7, lab, 2.5 if L * k > 13 else 2.3, "middle", bold=True)
-            x += (L + 3) * k
-        left = stock - b["used"]
-        s.text(bx + stock * k + 1.5, y + 4.6, f"남음 {left}", 2.4, cls="mu")
-        y += 10
-    s.text(bx, y + 3, f"막대 {len(plan)}개 필요. 다른 길이 막대: python3 docs/build/make_drawings.py --stock 1000", 2.7, cls="mu")
-    if plist is not PROFILES:
-        y += 5
-        s.text(bx, y + 3, f"E는 {CROSS // 2} × 2로 나눠 가운데 기둥 위에서 맞대고 일자 플레이트 2개로 잇습니다(가로대 3줄 → 플레이트 6개).", 2.7, cls="mu")
-    # 3030 단면 + 기호 설명
-    cx, cy = bx + 32, y + 52
-    s.text(bx, y + 16, "3030 단면 (2:1)", 3.2, bold=True)
-    q = 2
-    s.rect(cx - 15 * q, cy - 15 * q, 30 * q, 30 * q, "alu")
-    for ang in range(4):
-        rot = f'transform="rotate({ang * 90} {f(cx)} {f(cy)})"'
-        s.add(f'<path d="M{f(cx - 4 * q)},{f(cy - 15 * q)} v{f(3 * q)} h{f(-3 * q)} l{f(2 * q)},{f(4 * q)} h{f(10 * q)} '
-              f'l{f(2 * q)},{f(-4 * q)} h{f(-3 * q)} v{f(-3 * q)}z" fill="#fff" stroke="#111" stroke-width=".3" {rot}/>')
-    s.circle(cx, cy, 3.4 * q, "hole")
-    s.dim((cx - 15 * q, cy + 15 * q), (cx + 15 * q, cy + 15 * q), -5, "30")
-    s.dim((cx - 4 * q, cy - 15 * q), (cx + 4 * q, cy - 15 * q), 5, "홈 8")
-    s.text(cx + 40, cy - 12, "· 홈 폭 8 mm → M6 T너트 사용", 2.8)
-    s.text(cx + 40, cy - 6, "· 가운데 구멍 Ø6.8 (M8 탭 가능)", 2.8)
-    s.text(cx + 40, cy, "· 조립은 모두 안쪽 코너 브래킷 + T너트", 2.8)
-    s.text(cx + 40, cy + 6, "  (끝면 탭/관통 가공 없음)", 2.8)
-    return s
-
-
-# ---------------------------------------------------------------------------
-# 도면 2: 판재 재단 목록
-# ---------------------------------------------------------------------------
-def sheet_wood(n, N):
-    s = Svg()
-    s.frame(n, N, "판재 재단 목록", "합판 배치 1:12")
-    rows = [[k, f"{w} × {h}", f"{t}", f"{q}", name, dno] for k, w, h, t, q, name, dno in WOOD]
-    y = s.table(14, 28, [(14, "기호"), (30, "크기"), (16, "두께"), (14, "수량"), (44, "이름"), (16, "도면")], rows)
-    notes = [
         "재료",
-        "· 12 mm: 자작합판(버치)이나 일반 합판. 무겁고 단단할수록 좋습니다(옆·뒤로 새는 진동이 적음).",
-        "· 상판 3·4 mm: 자작합판 또는 가문비(스프루스) 판. 가볍고 단단한 것. 겉결 방향을 가로(500)로.",
-        "· 브리지 받침판(T3)은 멜로디 상판 남는 부분에서 잘라도 됩니다.",
-        "",
-        "재단할 때",
-        "· 목재상 재단 서비스에 표를 그대로 주면 됩니다. 크기 공차 ±0.5 mm, 모서리 직각.",
-        "· 구멍은 직접 뚫는 것을 추천: 판을 프레임에 대고 홈 위치를 표시한 뒤 Ø6.5로 뚫으면 오차가 없습니다.",
-        "· 사운드홀: 홀쏘 Ø65(베이스), Ø80(멜로디). 3 mm 판은 양쪽에서 반씩 뚫어야 뜯어지지 않습니다.",
-        "· 상판·바닥판 크기(500 × 360)는 벽판 바깥까지 덮는 크기입니다.",
-    ]
-    yy = y + 9
-    for t in notes:
-        s.text(14, yy, t, 3.0 if not t.startswith("·") else 2.75, bold=(t and not t.startswith("·")))
-        yy += 5.4 if t else 3
-    # 12 mm 판 배치
-    pieces = [(k, w, h) for k, w, h, t, q, *_ in WOOD for _ in range(q) if t == 12]
+        "· 12 mm: 자작합판(버치) 추천. 무겁고 단단할수록 옆·뒤로 새는 진동이 적습니다.",
+        "· 상판 3·4 mm: 자작합판 또는 가문비(스프루스) 판. 겉결 방향을 가로(500)로.",
+        "· 각재: 테두리·모서리 블록은 소나무도 됩니다. 브리지(B)는 참나무·단풍나무처럼 단단한 나무.",
+    ])
+    # 12 mm 합판 배치
+    pieces = [(k, w, h) for k, w, h, t, q, *_ in PLY for _ in range(q) if t == 12]
     SW, SH = 2440, 1220
     placed, used = sheet_plan(pieces, SW, SH)
     k = 1 / 12
-    bx, by = 196, 36
-    s.text(bx, 30, f"12 mm 합판 배치 — 1220 × 2440 한 장 (실제 사용 약 {SW} × {used})", 3.4, bold=True)
+    bx, by = 200, 36
+    s.text(bx, 30, f"12 mm 합판 배치 — 1220 × 2440 (사용 약 {SW} × {used})", 3.4, bold=True)
     s.rect(bx, by, SW * k, SH * k, "th")
     for key, x, yv, w, h in placed:
         s.rect(bx + x * k, by + yv * k, w * k, h * k, "wood")
         s.text(bx + (x + w / 2) * k, by + (yv + h / 2) * k + 1, key, 2.8 if h * k > 5 else 2.2, "middle", bold=True)
         if h * k > 9:
             s.text(bx + (x + w / 2) * k, by + (yv + h / 2) * k + 4.2, f"{w}×{h}", 2.1, "middle", cls="mu")
-    s.text(bx + SW * k / 2, by + SH * k + 5, "회색 테두리 = 원판 1220 × 2440. 반장(1220 × 1220) 두 장으로도 됩니다.", 2.6, "middle", cls="mu")
-    # 얇은 판
-    ty = by + SH * k + 16
-    s.text(bx, ty, "얇은 판", 3.4, bold=True)
-    k2 = 1 / 8
-    s.rect(bx, ty + 4, 500 * k2, 360 * k2, "wood2")
-    s.text(bx + 250 * k2, ty + 4 + 180 * k2, "T1 4 mm", 2.8, "middle", bold=True)
-    s.rect(bx + 70, ty + 4, 500 * k2, 360 * k2, "wood")
-    s.text(bx + 70 + 250 * k2, ty + 4 + 180 * k2, "T2 3 mm", 2.8, "middle", bold=True)
-    for i in range(8):
-        s.rect(bx + 140 + (i % 2) * (PLATE[0] * k2 + 2), ty + 4 + (i // 2) * (PLATE[1] * k2 + 2), PLATE[0] * k2, PLATE[1] * k2, "wood")
-    s.text(bx + 140, ty + 4 + 4 * (PLATE[1] * k2 + 2) + 4, "T3 140 × 30 × 3, 8장", 2.6)
-    s.text(bx, ty + 4 + 360 * k2 + 6, "축척 1:8", 2.4, cls="mu")
+    s.text(bx, by + SH * k + 6, "반장(1220 × 1220)이나 900 × 1800 한 장으로도 충분합니다. 18 mm(K1·K2)와 얇은 판은 작은 조각이면 됩니다.", 2.5, cls="mu")
+    # 각재 배치
+    yb = by + SH * k + 18
+    for sec, stock, keys in [("20×20", 1800, ("L1", "L2", "L3", "L4")), ("30×30", 1000, ("B",))]:
+        items = [(kk, L, q) for kk, L, q, sc, _ in STICKS if kk in keys]
+        plan = cut_plan(items, stock)
+        s.text(bx, yb, f"각재 {sec} — {stock} mm {len(plan)}개 (톱날 3 mm)", 3.2, bold=True)
+        kk = 190 / 1800
+        yb += 4
+        for b in plan:
+            s.rect(bx, yb, stock * kk, 6, "th")
+            x = bx
+            for key, L in b["parts"]:
+                s.add(f'<rect x="{f(x)}" y="{f(yb)}" width="{f(L * kk)}" height="6" fill="{SCOLOR[key]}" stroke="#111" stroke-width=".25"/>')
+                s.text(x + L * kk / 2, yb + 4.1, f"{key} {L}" if L * kk > 12 else key, 2.3, "middle", bold=True)
+                x += (L + 3) * kk
+            s.text(bx + stock * kk + 1.5, yb + 4.1, f"남음 {stock - b['used']}", 2.3, cls="mu")
+            yb += 8.5
+        yb += 6
     return s
 
 
 # ---------------------------------------------------------------------------
-# 도면 3: 울림통 프레임 조립도
+# 도면 2: 울림통 조립도
 # ---------------------------------------------------------------------------
-def draw_profile_rect(v, x, y, w, h, key=None, cls="alu"):
-    v.rect(x, y, w, h, cls)
-    if key:
-        cx, cy = v.p(x + w / 2, y + h / 2)
-        v.s.tag(cx, cy, key, 2.2)
-
-
-def sheet_frames(n, N):
+def sheet_boxes(n, N):
     s = Svg()
-    s.frame(n, N, "울림통 프레임 조립도", "1:5 · 상세 1:1")
+    s.frame(n, N, "울림통 조립도", "1:5 · 상세 2:1 · 1.5:1")
     k = 1 / 5
     for row, c in enumerate(CABS):
-        oy = 38 + row * 96
-        s.text(14, oy - 7, f"{c['name']} — 프레임 {FW} × {FD} × {c['Hf']}", 3.6, bold=True)
-        # 평면 (위에서 본 링)
-        vp = View(s, 24, oy + 6, k, 0, FD)
-        draw_profile_rect(vp, 0, 0, FW, P, "A")
-        draw_profile_rect(vp, 0, FD - P, FW, P, "A")
-        draw_profile_rect(vp, 0, P, P, RING_D, "B")
-        draw_profile_rect(vp, FW - P, P, P, RING_D, "B")
-        for (x, yv, sx, sy) in [(P, P, 1, 1), (FW - P, P, -1, 1), (P, FD - P, 1, -1), (FW - P, FD - P, -1, -1)]:
-            vp.poly([(x + sx * 7, yv), (x, yv), (x, yv + sy * 7)], "red", close=False)
-            if post_len(c) > 0:
-                vp.rect(x - (P if sx > 0 else 0), yv - (P if sy > 0 else 0), P, P, "alu2")
-        vp.text(FW / 2, -16, "평면 (위에서) · 아래가 앞", 2.6, cls="mu")
-        vp.dim((0, FD), (FW, FD), -5)
-        vp.dim((0, 0), (0, FD), -5)
-        vp.dim((P, FD / 2), (FW - P, FD / 2), 0, f"안쪽 {FW - 2 * P}", 2.3)
-        a, b = vp.p(0, 0), vp.p(FW, FD)
-        s.line(*a, *b, "cen")
-        s.text((a[0] + b[0]) / 2 + 9, (a[1] + b[1]) / 2 + 5, f"대각선 {math.hypot(FW, FD):.0f} (양쪽 같게)", 2.3, cls="mu")
-        # 정면
-        fx = 24 + FW * k + 22
-        vf = View(s, fx, oy + 6 + (FD - c["Hf"]) * k, k, 0, c["Hf"])
-        draw_profile_rect(vf, 0, 0, FW, P, "A")
-        draw_profile_rect(vf, 0, c["Hf"] - P, FW, P, "A")
-        if post_len(c) > 0:
-            draw_profile_rect(vf, 0, P, P, post_len(c), "C")
-            draw_profile_rect(vf, FW - P, P, P, post_len(c), "C")
-            for x, sx in [(P, 1), (FW - P, -1)]:
-                for yv, sy in [(P, 1), (c["Hf"] - P, -1)]:
-                    vf.poly([(x + sx * 7, yv), (x, yv), (x, yv + sy * 7)], "red", close=False)
-        else:
-            for x in (120, FW - 120):
-                vf.rect(x - 6, 8, 12, 44, "stl")
-            vf.text(FW / 2, P + 2, "위·아래 링을 바로 포갬 (일자 플레이트 4개로 연결)", 2.2, cls="mu")
-        vf.text(FW / 2, c["Hf"] + 9, "정면 (앞에서)", 2.6, cls="mu")
-        vf.dim((FW, 0), (FW, c["Hf"]), 5)
-        if post_len(c) > 0:
-            vf.dim((0, P), (0, c["Hf"] - P), -5, f"C {post_len(c)}")
-        # 옆면
-        sx0 = fx + FW * k + 20
-        vs = View(s, sx0, oy + 6 + (FD - c["Hf"]) * k, k, 0, c["Hf"])
-        vs.rect(0, 0, P, P, "alu2")
-        vs.rect(FD - P, 0, P, P, "alu2")
-        vs.rect(0, c["Hf"] - P, P, P, "alu2")
-        vs.rect(FD - P, c["Hf"] - P, P, P, "alu2")
-        draw_profile_rect(vs, P, 0, RING_D, P, "B")
-        draw_profile_rect(vs, P, c["Hf"] - P, RING_D, P, "B")
-        if post_len(c) > 0:
-            draw_profile_rect(vs, 0, P, P, post_len(c))
-            draw_profile_rect(vs, FD - P, P, P, post_len(c))
-        vs.text(FD / 2, c["Hf"] + 9, "옆면 · 왼쪽이 앞", 2.6, cls="mu")
-        vs.dim((0, 0), (FD, 0), 5)
-        # 부품 수
-        info = [f"A {RING_W} × 4", f"B {RING_D} × 4"] + ([f"C {post_len(c)} × 4"] if post_len(c) > 0 else [])
-        br = 16 if post_len(c) > 0 else 8
-        info += [f"코너 브래킷 {br}개" + (" + 일자 플레이트 4개" if post_len(c) <= 0 else "")]
-        info += [f"내부 ≈ {volume_l(c):.1f} L → 사운드홀 Ø{c['hole']} 로 ≈ {c['f']} Hz"]
+        oy = 46 + row * 96
+        Hw, tt = c["Hw"], c["topT"]
+        s.text(14, oy - 12, f"{c['name']} — 바깥 {W} × {D} × {T + Hw + tt} (벽 높이 {Hw})", 3.6, bold=True)
+        # 평면 (상판 뗀 모습)
+        v = View(s, 24, oy, k, 0, D)
+        v.rect(0, 0, W, D, "wood2")
+        v.rect(0, 0, W, T, "wood")
+        v.rect(0, D - T, W, T, "wood")
+        v.rect(0, T, T, ID, "wood")
+        v.rect(W - T, T, T, ID, "wood")
+        for r in [(T, T, IW, LIN), (T, D - T - LIN, IW, LIN), (T, T + LIN, LIN, ID - 2 * LIN), (W - T - LIN, T + LIN, LIN, ID - 2 * LIN)]:
+            v.rect(*r, "alu")
+        for x, d in top_holes():
+            v.circle(x, d, 2.5, "rub")
+        v.text(W / 2, D / 2 + 6, "안쪽 (바닥판)", 2.6, cls="mu")
+        v.text(W / 2, -14, "평면 · 상판을 뗀 모습 · 아래가 앞", 2.6, cls="mu")
+        v.dim((0, D), (W, D), -5)
+        v.dim((0, 0), (0, D), -5)
+        # 단면 (앞-뒤, 왼쪽이 앞)
+        sx = 24 + W * k + 18
+        vs = View(s, sx, oy + (D - (T + Hw + tt + 80)) * k, k, 0, T + Hw + tt + 80)
+        vs.rect(0, 0, D, T, "wood")                                  # 바닥판
+        vs.rect(0, T, T, Hw, "wood")                                 # 앞판
+        vs.rect(D - T, T, T, Hw, "wood")                             # 뒤판
+        vs.rect(T, T + Hw - LIN, LIN, LIN, "alu")                    # 테두리
+        vs.rect(D - T - LIN, T + Hw - LIN, LIN, LIN, "alu")
+        vs.rect(0, T + Hw, D, tt, "wood2")                           # 상판
+        for md in sorted({d for _, d in c["motors"]}):
+            vs.rect(md - BS / 2, T + Hw + tt, BS, BS, "wood2")       # 브리지
+            vs.rect(md - PLATE[1] / 2, T + Hw - PLATE[2], PLATE[1], PLATE[2], "wood")
+            vs.rect(md - 22, T + Hw + tt + BS + 4, 44, 42, "hid")     # 모터
+        for d in (40, 320):
+            vs.rect(d - 10, -FOOT, 20, FOOT, "rub")
+        vs.dim((D, T), (D, T + Hw), 6, f"{Hw}")
+        vs.dim((D + 14, 0), (D + 14, T + Hw + tt), 0, f"{T + Hw + tt}", 2.3)
+        vs.text(D / 2, -FOOT - 8, "단면 (옆에서) · 왼쪽이 앞", 2.6, cls="mu")
+        # 정보
+        ix = sx + D * k + 24
+        lin, blk = lining(c)
+        info = [f"W{1 + 2 * row} 앞판·뒤판 {W} × {Hw} · 2장",
+                f"W{2 + 2 * row} 옆판 {ID} × {Hw} · 2장 (앞·뒤판 사이)",
+                f"W5 바닥판 {W} × {D} (모든 벽 아래)",
+                f"테두리 L1 {IW} × 2 + L2 {ID - 2 * LIN} × 2",
+                f"모서리 블록 {'L3' if row == 0 else 'L4'} {blk} × 4",
+                f"내부 ≈ {volume_l(c):.1f} L · 사운드홀 Ø{c['hole']} → ≈ {res_hz(c):.0f} Hz"]
         for i, t in enumerate(info):
-            s.text(sx0 + FD * k + 12, oy + 10 + i * 5.2, t, 2.8, bold=(i < 3))
-    # 상세: 코너 브래킷 (위에서 본 안쪽 모서리)
-    dx, dy = 40, 232
-    s.text(22, 226, "상세: 링 안쪽 모서리 (위에서, 1:1)", 3.2, bold=True)
-    s.rect(dx, dy, 90, 30, "alu")                    # A
-    s.rect(dx, dy + 30, 30, 26, "alu")               # B (A 사이에 끼움)
-    s.tag(dx + 60, dy + 15, "A")
-    s.tag(dx + 15, dy + 44, "B")
-    s.rect(dx + 30, dy + 30, 28, 2, "stl")           # 브래킷 다리 1 (A 안쪽 면)
-    s.rect(dx + 30, dy + 30, 2, 26, "stl")           # 브래킷 다리 2 (B 옆면)
-    s.leader(dx + 45, dy + 31, dx + 104, dy + 34, "코너 브래킷: 다리마다 M6 × 12 + T너트 1개", 2.6)
-    s.text(dx + 104, dy + 41, "B 끝면을 A 옆면에 맞대고, 브래킷은 링 안쪽에.", 2.5, cls="mu")
-    s.text(dx + 104, dy + 46, "바깥 면 홈은 판재 볼트용으로 비워 둡니다.", 2.5, cls="mu")
-    s.text(dx + 104, dy + 51, "평평한 바닥 위에서 링을 짜고 대각선 길이를 맞춘 뒤 조입니다.", 2.5, cls="mu")
+            s.text(ix, oy + 6 + i * 5.6, t, 2.8, bold=(i == 5))
+    # 상세 A: 위 모서리 단면 (2:1)
+    q = 2
+    dx, dy = 30, 240
+    s.text(22, 227, "상세 A: 상판 가장자리 (단면 2:1)", 3.2, bold=True)
+    s.rect(dx, dy, T * q, 22 * q, "wood")                            # 벽 (위쪽만)
+    s.rect(dx + T * q, dy, LIN * q, LIN * q, "alu")                  # 테두리 각재
+    s.rect(dx, dy - 4 * q, 48 * q, 4 * q, "wood2")                   # 상판
+    ix = dx + (T + 10) * q
+    s.rect(ix - 4 * q, dy, 8 * q, 12 * q, "stl")                     # 인서트
+    s.rect(ix - 2.5 * q, dy - 4 * q - 1.5, 5 * q, 14 * q, "stl")    # 볼트
+    s.rect(ix - 5 * q, dy - 4 * q - 3, 10 * q, 1.6, "stl")           # 와셔
+    lx = dx + 48 * q + 8
+    s.leader(ix + 4 * q, dy - 4 * q - 2.5, lx, dy - 16, "M5 × 16 + 큰 와셔", 2.5)
+    s.leader(dx + 44 * q, dy - 2 * q, lx, dy - 6, "상판 3·4 mm (벽 바깥까지 덮음)", 2.5)
+    s.leader(ix + 3 * q, dy + 8 * q, lx, dy + 8, "나사 인서트 M5 (끝에서 22)", 2.5)
+    s.leader(dx + (T + 17) * q, dy + 17 * q, lx, dy + 22, "테두리 각재 20 × 20 (본드)", 2.5)
+    s.leader(dx + T * q / 2, dy + 20 * q, lx, dy + 40, "벽판 12 mm", 2.5)
+    # 상세 B: 모서리 이음 (위에서 1.5:1)
+    q = 1.5
+    ex, ey = 196, 235
+    s.text(190, 227, "상세 B: 벽 모서리 (위에서 1.5:1)", 3.2, bold=True)
+    s.rect(ex, ey, 40 * q, T * q, "wood")                             # 앞판
+    s.rect(ex, ey + T * q, T * q, 22 * q, "wood")                     # 옆판
+    s.rect(ex + T * q, ey + T * q, LIN * q, LIN * q, "alu")           # 모서리 블록
+    s.line(ex + 6 * q, ey - 2, ex + 6 * q, ey + T * q + 16 * q, "red")
+    lx = ex + 40 * q + 6
+    s.leader(ex + 6 * q, ey - 2, lx, ey - 2, "나무나사 3.5 × 30", 2.5)
+    s.text(lx + 1, ey + 2.5, "(앞판 → 옆판 끝면)", 2.4, anchor="start", cls="mu")
+    s.leader(ex + 30 * q, ey + T * q / 2, lx, ey + 10, "앞판·뒤판이 옆판 끝면을 덮음", 2.5)
+    s.leader(ex + (T + 10) * q, ey + (T + 10) * q, lx, ey + 22, "모서리 블록 20 × 20 (본드)", 2.5)
+    notes(s, 306, 44, [
+        "조립 순서",
+        "· 1. 바닥판 위에 앞판·옆판·뒤판을 세우고 본드 + 나사.",
+        "· 2. 네 모서리 안쪽에 모서리 블록을 본드로 붙임.",
+        "· 3. 위쪽 안둘레에 테두리 각재를 벽 윗면과",
+        "     높이를 맞춰 본드로 붙임 (클램프 1시간).",
+        "· 4. 굳으면 인서트 자리 Ø7 뚫고 인서트를 박음.",
+        "· 5. 상판을 올리고 M5 볼트로 고정.",
+        "     (상판 가공·브리지는 도면 3)",
+        "· 이음매는 모두 본드 → 공기가 새지 않아야",
+        "  사운드홀 공명(저음 보강)이 제대로 납니다.",
+        "· 상판과 테두리 사이에도 틈이 없게",
+        "  볼트를 대각선 순서로 고르게 조입니다.",
+    ], 3.0, 2.6)
     return s
 
 
 # ---------------------------------------------------------------------------
-# 도면 4: 상판 가공도 + 브리지 상세
+# 도면 3: 상판 가공도 + 브리지 상세
 # ---------------------------------------------------------------------------
 def sheet_tops(n, N):
     s = Svg()
-    s.frame(n, N, "상판 가공도 · 모터 브리지", "1:3 · 상세 3:4")
+    s.frame(n, N, "상판 가공도 · 나무 브리지", "1:3 · 상세 1:2")
     k = 1 / 3
     for i, c in enumerate(CABS):
-        ox = 26 + i * 196
-        oy = 42
+        ox, oy = 26 + i * 196, 42
         v = View(s, ox, oy, k, 0, D)
         s.text(ox, oy - 12, f"{'T1' if i == 0 else 'T2'} {c['name']} 상판 {W} × {D} × {c['topT']}", 3.6, bold=True)
         v.rect(0, 0, W, D, "wood" if i else "wood2")
-        # 프레임이 받치는 띠 (숨은선)
-        v.rect(T, T, FW, FD, "hid")
-        v.rect(T + P, T + P, FW - 2 * P, FD - 2 * P, "hid")
-        for x, d in plate_holes():
-            v.circle(x, d, 3.25, "hole")
+        v.rect(T, T, IW, ID, "hid")
+        v.rect(FREE, FREE, W - 2 * FREE, D - 2 * FREE, "hid")
+        for x, d in top_holes():
+            v.circle(x, d, 2.75, "hole")
         hx, hd = c["hc"]
         v.circle(hx, hd, c["hole"] / 2, "hole")
         v.line(hx - c["hole"] / 2 - 6, hd, hx + c["hole"] / 2 + 6, hd, "cen")
         v.line(hx, hd - c["hole"] / 2 - 6, hx, hd + c["hole"] / 2 + 6, "cen")
         v.text(hx, hd - 2, f"Ø{c['hole']}", 2.8, bold=True)
         for j, (mx, md) in enumerate(c["motors"]):
-            v.rect(mx - PLATE[0] / 2, md - PLATE[1] / 2, PLATE[0], PLATE[1], "hid")      # 받침판 (안쪽)
-            v.rect(mx - BRIDGE / 2, md - P / 2, BRIDGE, P, "th")                          # 브리지 (바깥)
+            v.rect(mx - PLATE[0] / 2, md - PLATE[1] / 2, PLATE[0], PLATE[1], "hid")
+            v.rect(mx - BRIDGE / 2, md - BS / 2, BRIDGE, BS, "th")
             for sx in (-1, 1):
-                v.circle(mx + sx * BB, md, 3.25, "hole")
+                v.circle(mx + sx * BB, md, 2.25, "hole")
             v.line(mx - BRIDGE / 2 - 5, md, mx + BRIDGE / 2 + 5, md, "cen")
             v.line(mx, md - 22, mx, md + 22, "cen")
-            # 모터 축 방향 (앞쪽)
-            a = v.p(mx, md - 2)
-            b = v.p(mx, md - 16)
+            a, b = v.p(mx, md - 2), v.p(mx, md - 16)
             s.add(f'<line x1="{f(a[0])}" y1="{f(a[1])}" x2="{f(b[0])}" y2="{f(b[1])}" stroke="#b91c1c" stroke-width=".35" marker-end="url(#ar)"/>')
             v.text(mx + 9, md + 5, f"M{j + 1}", 2.6, bold=True)
-        # ordinate 치수
-        ordinate(v, TOP_X, "x", D, -1)
-        ordinate(v, TOP_D, "y", 0, -1)
+        ordinate(v, INS_X, "x", D, -1)
+        ordinate(v, INS_D, "y", 0, -1)
         v.text(W / 2, -14, "앞 (청중 쪽)  ▼", 2.8, bold=True)
         v.dim((0, 0), (W, 0), 12)
         v.dim((W, 0), (W, D), -5)
-        # 좌표표
         rows = [["사운드홀", f"{hx}", f"{hd}", f"Ø{c['hole']}"]]
-        base = 4 if c["key"] == "bass" else 0
-        rows += [[f"브리지 M{j + 1} (모터 {base + j})", f"{mx}", f"{md}", f"볼트 {mx - BB} · {mx + BB}"]
+        rows += [[f"브리지 M{j + 1} (모터 {c['base'] + j})", f"{mx}", f"{md}", f"나사 {mx - BB} · {mx + BB}"]
                  for j, (mx, md) in enumerate(c["motors"])]
         s.table(ox, oy + D * k + 20, [(36, "위치"), (16, "x"), (16, "d"), (40, "구멍")], rows, size=2.6, rh=5.2)
-    s.text(26, 222, "x = 왼쪽 끝에서, d = 앞 끝에서. 바깥 24개 Ø6.5 = 프레임 윗면 홈(끝에서 27) · 브리지 볼트 Ø6.5.", 2.6, cls="mu")
+    s.text(26, 222, "x = 왼쪽 끝에서, d = 앞 끝에서. 바깥 24개 Ø5.5 = 테두리 각재 중심(끝에서 22)의 인서트 · 브리지 나사 구멍 Ø4.5.", 2.6, cls="mu")
+    s.text(26, 227, "점선 = 벽(끝에서 12)과 테두리(32)까지, 그 안쪽이 진동하는 부분. 브리지·받침판·사운드홀은 모두 그 안에 있습니다. 빨간 화살표 = 모터 축 방향.", 2.6, cls="mu")
     s.text(26, 232, "(모터 n) = 펌웨어 모터 번호 = Mega 배선표의 번호 (docs/hardware.md 5절). 베이스 통 = 모터 4~7, 멜로디 통 = 모터 0~3.", 2.6, cls="mu")
-    s.text(26, 227, "점선 = 프레임이 받치는 띠와 안쪽 브리지 받침판. 빨간 화살표 = 모터 축 방향(앞쪽). 브리지 · 받침판 · 구멍이 프레임 띠에 걸리지 않습니다.", 2.6, cls="mu")
-    # 브리지 단면 상세
-    dx, dy = 140, 272
-    s.text(26, 242, "브리지 고정 상세 (단면, 3:4)", 3.2, bold=True)
-    q = 0.75
+    # 브리지 단면 상세 (1:2)
+    q = 0.5
+    dx, dy = 72, 268
+    s.text(26, 246, "브리지 고정 상세 (단면 1:2)", 3.2, bold=True)
     t = 4
-    s.rect(dx - 70 * q, dy, 140 * q, t * q, "wood2")                           # 상판
-    s.rect(dx - 70 * q, dy + t * q, 140 * q, 3 * q, "wood")                    # 받침판
-    s.rect(dx - 60 * q, dy - 30 * q, 120 * q, 30 * q, "alu")                   # 브리지
-    s.rect(dx - 25 * q, dy - 34 * q, 50 * q, 4 * q, "stl")                     # 모터 L브래킷
+    s.rect(dx - 75 * q, dy, 150 * q, t * q, "wood2")                  # 상판
+    s.rect(dx - 70 * q, dy + t * q, 140 * q, 3 * q, "wood")           # 받침판
+    s.rect(dx - 60 * q, dy - 30 * q, 120 * q, 30 * q, "wood2")        # 브리지
+    s.rect(dx - 25 * q, dy - 33 * q, 50 * q, 3 * q, "stl")            # L브래킷 바닥
     for sx in (-1, 1):
         bx = dx + sx * BB * q
-        s.rect(bx - 3 * q, dy - 6 * q, 6 * q, 13 * q + t * q, "stl")
-        s.rect(bx - 5 * q, dy + (t + 3) * q, 10 * q, 4 * q, "stl")
-        s.rect(bx - 6 * q, dy - 8 * q, 12 * q, 3 * q, "rub")
-    s.leader(dx - 60 * q + 4, dy - 26 * q, dx - 70, dy - 26, "D 3030 브리지 120", 2.5)
-    s.leader(dx + 10, dy - 32 * q, dx + 64, dy - 30, "NEMA17 L브래킷 (M6 × 12, T너트 2)", 2.5)
-    s.leader(dx + BB * q + 5, dy - 7 * q, dx + 64, dy - 18, "T너트 (브리지 아랫면 홈)", 2.5)
-    s.leader(dx - 60 * q, dy + 2 * q, dx - 70, dy + 4, "상판 3·4 mm", 2.5)
-    s.leader(dx - 64 * q, dy + 6 * q, dx - 70, dy + 10, "받침판 T3 (목공 본드)", 2.5)
-    s.leader(dx + BB * q + 2, dy + 10 * q, dx + 64, dy + 10, "M6 × 16 + 큰 와셔, 안쪽에서 위로", 2.5)
+        s.rect(bx - 2 * q, dy - 23 * q, 4 * q, (30 + t) * q, "stl")   # 나사 4×30
+        s.rect(bx - 4 * q, dy + (t + 3) * q, 8 * q, 2 * q, "stl")     # 머리
+        s.rect(dx + sx * 15 * q - 1.5 * q, dy - 33 * q, 3 * q, 16 * q, "stl")  # 4×16
+    lx = dx + 48
+    s.leader(dx + 15 * q, dy - 33 * q, lx, dy - 18, "NEMA17 L브래킷 · 나무나사 4 × 16 두 개", 2.5)
+    s.leader(dx + 40 * q, dy - 22 * q, lx, dy - 10, "B 브리지 30 × 30 × 120 (단단한 나무)", 2.5)
+    s.leader(dx + 72 * q, dy + t * q / 2, lx, dy - 2, "상판", 2.5)
+    s.leader(dx + 66 * q, dy + (t + 1.5) * q, lx, dy + 6, "받침판 T3 140 × 30 × 3 (본드)", 2.5)
+    s.leader(dx + BB * q + 2, dy + (t + 4) * q, lx, dy + 14, "나무나사 4 × 30, 안쪽에서 위로 (브리지에 Ø2.5 먼저)", 2.5)
     return s
 
 
 # ---------------------------------------------------------------------------
-# 도면 5: 벽판 · 바닥판 가공도
+# 도면 4: 바닥판 · 쐐기 받침
 # ---------------------------------------------------------------------------
-def panel(s, ox, oy, k, w, h, holes, title, cls="wood", note=None, ord_x=True, ord_y=True):
-    v = View(s, ox, oy, k, 0, h)
-    v.rect(0, 0, w, h, cls)
-    for x, y in holes:
-        v.circle(x, y, 3.25, "hole")
-    s.text(ox, oy - 9 if ord_x else oy - 3, title, 3.0, bold=True)
-    xs = sorted({x for x, _ in holes})
-    ys = sorted({y for _, y in holes})
-    if ord_x:
-        ordinate(v, xs, "x", h, -1, 2.1)
-    if ord_y:
-        ordinate(v, ys, "y", w, 1, 2.1)
-    v.dim((0, 0), (w, 0), 5)
-    if note:
-        s.text(ox, oy + h * k + 12, note, 2.4, cls="mu")
-    return v
-
-
-def sheet_walls(n, N):
+def sheet_cradle(n, N):
     s = Svg()
-    s.frame(n, N, "벽판 · 바닥판 가공도", "1:4")
-    k = 1 / 4
-    b, m = CABS
-    x1, x2 = 22, 182
-    v = panel(s, x1, 40, k, W, b["Hf"], front_holes(b), f"W1 베이스 앞판·뒤판 {W} × {b['Hf']} (2장)")
-    v.dim((0, 0), (0, b["Hf"]), 5)
-    v = panel(s, x2, 40, k, FD, b["Hf"], side_holes(b), f"W2 베이스 옆판 {FD} × {b['Hf']} (2장)")
-    v.dim((0, 0), (0, b["Hf"]), 5)
-    v = panel(s, x1, 112, k, W, m["Hf"], front_holes(m), f"W3 멜로디 앞판·뒤판 {W} × {m['Hf']} (2장)")
-    v.dim((0, 0), (0, m["Hf"]), 5)
-    v = panel(s, x2, 112, k, FD, m["Hf"], side_holes(m), f"W4 멜로디 옆판 {FD} × {m['Hf']} (2장)")
-    v.dim((0, 0), (0, m["Hf"]), 5)
-    s.text(x1, 150, "구멍은 모두 Ø6.5 (M6 × 20 + 와셔 → 프레임 바깥 홈의 T너트). x = 왼쪽 끝에서, 높이 = 아래 끝에서.", 2.6, cls="mu")
-    s.text(x1, 155, "앞판·뒤판이 옆판 끝면을 덮습니다(앞판 500 = 프레임 476 + 옆판 2 × 12). 옆판 그림은 왼쪽이 앞.", 2.6, cls="mu")
-    s.text(x1, 160, "벽판은 맞닿는 면에 실리콘을 얇게 바르고 조이면 공기가 새지 않습니다(울림통 공명이 약해지지 않게).", 2.6, cls="mu")
+    s.frame(n, N, "바닥판 · 쐐기 받침", "1:5 · 쐐기 1:4 · 옆면 1:3")
     # 바닥판
-    bx, by = 304, 46
     k = 1 / 5
-    v = View(s, bx, by, k, 0, D)
-    s.text(bx, by - 9, f"W5 바닥판 {W} × {D} (2장, 같음)", 3.0, bold=True)
+    v = View(s, 26, 42, k, 0, D)
+    s.text(22, 32, f"W5 바닥판 {W} × {D} (2장)", 3.4, bold=True)
     v.rect(0, 0, W, D, "wood")
-    for x, d in plate_holes():
-        v.circle(x, d, 3.25, "hole")
-    for x, d in PADS:
+    v.rect(0, 0, W, T, "hid")
+    v.rect(0, D - T, W, T, "hid")
+    v.rect(0, T, T, ID, "hid")
+    v.rect(W - T, T, T, ID, "hid")
+    for x, d in FEET:
         v.circle(x, d, 10, "rub")
-        v.circle(x, d, 3.5, "hole")
-    for x in LUG_X:
-        v.rect(x - 10, LUG_D, 20, LUG, "stl")
-        v.circle(x, LUG_D + 12, 1.2, "hole")
-        v.circle(x, LUG_D + 30, 1.2, "hole")
-    ordinate(v, TOP_X, "x", D, -1, 2.1)
-    ordinate(v, TOP_D, "y", 0, -1, 2.1)
+    for x in WEDGE_X:
+        v.rect(x - K18 / 2, 9, K18, WEDGE_L * 1.0 / math.cos(TILT), "hid")
+    ordinate(v, sorted({x for x, _ in FEET}), "x", D, -1, 2.2)
+    ordinate(v, sorted({d for _, d in FEET}), "y", 0, -1, 2.2)
     v.dim((0, 0), (W, 0), 5)
-    v.text(W / 2, -15, "앞 ▼ (위에서 본 그림, 1:5)", 2.4, cls="mu")
-    rows = [["바깥 볼트 24개", "Ø6.5", "상판과 같은 위치"],
-            ["고무발 4개", "Ø7", f"x {PADS[0][0]} · {PADS[1][0]} / d {PADS[0][1]} · {PADS[2][1]}"],
-            ["걸림 L앵글 2개", "나무나사", f"x {LUG_X[0]} · {LUG_X[1]}, 세운 면 d = {LUG_D}"]]
-    bx -= 16
-    s.table(bx, by + D * k + 22, [(28, "항목"), (14, "구멍"), (70, "위치")], rows, size=2.5, rh=5.2)
-    s.text(bx, by + D * k + 47, "걸림 L앵글: 세운 면이 아래로, 앞쪽을 향하게. 앞면에 2 mm 고무 테이프.", 2.4, cls="mu")
-    s.text(bx, by + D * k + 52, "위치는 거치대에 올려 앞 가로대 뒷면에 닿도록 맞춘 뒤 고정해도 됩니다.", 2.4, cls="mu")
-    s.text(bx, by + D * k + 57, "고무발은 M6 볼트형: 바닥판을 관통해 안쪽에서 너트로 고정.", 2.4, cls="mu")
-    # 단면: 벽판 고정 방식
-    dx, dy = 40, 190
-    s.text(22, 171, "울림통 모서리 단면 (위에서, 1:1) — 판재는 프레임 바깥에", 3.2, bold=True)
-    s.rect(dx, dy, 30, 30, "alu")
-    s.rect(dx - 12, dy - 12, 12, 70, "wood")          # 옆판 (왼쪽)
-    s.rect(dx - 12, dy - 12, 90, 12, "wood")          # 앞판 (위쪽)
-    s.text(dx + 15, dy + 16, "A", 3, "middle", bold=True)
-    s.rect(dx + 12, dy - 15, 6, 3, "stl")             # 볼트 머리
-    s.rect(dx + 13.5, dy - 12, 3, 20, "stl")          # 볼트
-    s.rect(dx + 10, dy + 2, 10, 4, "stl")             # T너트
-    s.leader(dx + 15, dy - 15, dx + 92, dy - 14, "M6 × 20 + 와셔 → T너트 (프레임 바깥 홈)", 2.5)
-    s.leader(dx + 60, dy - 6, dx + 92, dy - 4, "앞판 W1/W3: 옆판 끝면까지 덮음", 2.5)
-    s.leader(dx - 6, dy + 50, dx + 30, dy + 62, "옆판 W2/W4", 2.5)
-    s.text(dx + 52, dy + 30, "안쪽 = 공기", 2.6, cls="mu")
-    # 조립 순서
-    steps = [
-        "울림통 조립 순서",
-        "1. 프레임(도면 3)을 짜고, 바깥 홈에 T너트를 넣어 둡니다.",
-        "2. 바닥판을 프레임 아래에, 옆판 → 앞판·뒤판 순서로 볼트 고정.",
-        "3. 상판에 받침판(T3)을 본드로 붙이고, 브리지를 M6 × 16으로 고정 (도면 4).",
-        "4. 브리지에 모터와 L브래킷을 달고, 모터 선을 사운드홀이나 작은 구멍으로 빼냅니다.",
-        "5. 상판을 프레임 위에 올려 24개 볼트를 대각선 순서로 고르게 조입니다.",
-        "6. 바닥에 고무발 4개, 걸림 L앵글 2개를 붙이고 거치대에 올립니다(도면 6).",
-    ]
-    for i, t in enumerate(steps):
-        s.text(150, 196 + i * 6.2, t, 3.0 if i == 0 else 2.75, bold=(i == 0))
-    return s
-
-
-# ---------------------------------------------------------------------------
-# 도면 6: 거치대 조립도
-# ---------------------------------------------------------------------------
-def cab_world(c, d, yl):
-    """울림통 로컬 (앞에서 깊이 d, 바닥에서 높이 yl) → 옆면 (z, y)."""
-    co, si = math.cos(TILT), math.sin(TILT)
-    return (yl * si - d * co, Y0 + yl * co + d * si)
-
-
-def sheet_stand(n, N):
-    s = Svg()
-    s.frame(n, N, "거치대 조립도", "정면·평면 1:8 · 옆면 1:5 · 상세 1:2")
-    # 정면 (x: XMIN..XMAX)
-    k = 1 / 8
-    vf = View(s, 22, 40, k, XMIN, 330)
-    s.text(22, 34, "정면 (앞에서)", 3.4, bold=True)
-    for x in (XL, XM, XR):
-        vf.rect(x - P / 2, FLOOR_Y - P / 2, P, P, "alu2")                                  # 바닥 레일 단면
-        vf.rect(x - P / 2, FLOOR_Y + P / 2, P, Y_FRONT - P / 2 - FLOOR_Y - P / 2, "alu")      # 앞 기둥 H
-        vf.rect(x - 10, 0, 20, FEET, "rub")
-    vf.rect(XMIN, Y_FRONT - P / 2, CROSS, P, "alu")
-    s.tag(*vf.p((XMIN + XMAX) / 2, Y_FRONT), "E", 2.2)
-    s.tag(*vf.p(XL, (Y_FRONT + FLOOR_Y) / 2 + 3), "H", 2.2)
-    for c, x0 in zip(CABS, (0, W + GAP)):
-        h = T + c["Hf"] + c["topT"]
-        top = cab_world(c, 0, h)
-        vf.poly([(x0, Y0), (x0 + W, Y0), (x0 + W, top[1]), (x0, top[1])], "hid")
-        vf.text(x0 + W / 2, (Y0 + top[1]) / 2, c["name"], 2.6, cls="mu")
-    vf.dim((XMIN, 0), (XMAX, 0), 4, f"E {CROSS}")
-    vf.dim((XL, FLOOR_Y + P / 2 + 2), (XM, FLOOR_Y + P / 2 + 2), 0, f"{XM - XL:g}", 2.2)
-    vf.dim((XM, FLOOR_Y + P / 2 + 2), (XR, FLOOR_Y + P / 2 + 2), 0, f"{XR - XM:g}", 2.2)
-    s.text(22, 97, "기둥 중심 간격: 왼쪽 끝에서 15 · 590 · 1165 (가운데 기둥은 두 울림통 사이)", 2.5, cls="mu")
-    # 평면
-    vp = View(s, 22, 112, k, XMIN, 20)
-    s.text(22, 107, "평면 (위에서, 울림통 뺌) · 아래가 앞", 2.8, bold=True)
-    for x in (XL, XM, XR):
-        vp.rect(x - P / 2, RAIL_Z[0], P, RAIL, "alu")
-        vp.rect(x - P / 2, ZF - P / 2, P, P, "alu2")
-        vp.rect(x - P / 2, ZR - P / 2, P, P, "alu2")
-    vp.rect(XMIN, ZB - P / 2, CROSS, P, "alu")
-    vp.rect(XMIN + 20, -168 - 90, SHELF[0], SHELF[1], "hid")
-    s.tag(*vp.p(XL, -150), "F", 2.2)
-    s.tag(*vp.p((XMIN + XMAX) / 2, ZB), "E", 2.2)
-    vp.text((XMIN + XMAX) / 2, -168 + 4, f"W6 선반 {SHELF[0]} × {SHELF[1]} (바닥 레일 위)", 2.4, cls="mu")
-    vp.dim((XR + P / 2, RAIL_Z[0]), (XR + P / 2, RAIL_Z[1]), -5, f"F {RAIL}")
-    # 옆면
-    k2 = 1 / 5
-    zmin, zmax = -360, 140
-    ox = 22 + 1180 * k + 30
-    vs = View(s, ox, 40, k2, zmin, 520)
-    s.text(ox, 34, "옆면 (왼쪽에서) · 오른쪽이 앞 · 25°", 3.4, bold=True)
-    for z, (zz0, zz1) in [(0, RAIL_Z)]:
-        vs.rect(zz0, FLOOR_Y - P / 2, zz1 - zz0, P, "alu")
-    vs.rect(ZB - P / 2, FLOOR_Y - P / 2, P, P, "alu2")
-    vs.rect(ZF - P / 2, FLOOR_Y + P / 2, P, FPOST, "alu")
-    vs.rect(ZR - P / 2, FLOOR_Y + P / 2, P, RPOST, "alu")
-    vs.rect(ZF - P / 2, Y_FRONT - P / 2, P, P, "alu2")
-    vs.rect(ZR - P / 2, Y_REAR - P / 2, P, P, "alu2")
-    for z in (5, -335):
-        vs.rect(z - 10, 0, 20, FEET, "rub")
-    vs.rect(-258, FLOOR_Y + P / 2, 180, 12, "wood")
-    s.tag(*vs.p(ZF, FLOOR_Y + P / 2 + FPOST / 2), "H", 2.2)
-    s.tag(*vs.p(ZR, FLOOR_Y + P / 2 + RPOST / 2), "G", 2.2)
-    s.tag(*vs.p(-150, FLOOR_Y), "F", 2.2)
-    # 베이스 울림통 (옆면)
-    c = CABS[0]
-    h = T + c["Hf"]
-    outline = [cab_world(c, 0, 0), cab_world(c, D, 0), cab_world(c, D, h + c["topT"]), cab_world(c, 0, h + c["topT"])]
-    vs.poly(outline, "hid")
-    vs.poly([cab_world(c, 0, h), cab_world(c, D, h)], "hid", close=False)
-    for mx, md in c["motors"][:2]:
-        pts = [cab_world(c, md - 22, h + c["topT"]), cab_world(c, md + 22, h + c["topT"]),
-               cab_world(c, md + 22, h + c["topT"] + 80), cab_world(c, md - 22, h + c["topT"] + 80)]
+    v.text(W / 2, -14, "앞 ▼ (위에서 본 그림)", 2.4, cls="mu")
+    notes(s, 26, 136, [
+        "· 점선 = 벽이 올라오는 자리(본드 + 나사 3.5 × 30, 약 100 mm 간격).",
+        "· 고무발 4개는 벽 바로 아래 모서리 근처에 나사로.",
+        "· 긴 점선 = 쐐기 받침에 얹을 때 쐐기가 닿는 자리(x 100 · 400).",
+        "  고무발은 쐐기 바깥쪽이라 서로 닿지 않습니다.",
+    ], 2.7, 2.6)
+    # 쐐기 원판
+    q = 1 / 4
+    wx, wy = 160, 46
+    s.text(wx, 32, f"K1 쐐기 — 18 mm 합판 {WEDGE_L} × 150, 한 번 비스듬히 잘라 2개", 3.4, bold=True)
+    vw = View(s, wx, wy, q, 0, 150)
+    vw.rect(0, 0, WEDGE_L, 150, "wood")
+    vw.poly([(0, 0), (WEDGE_L, 0), (WEDGE_L, WEDGE_R), (0, WEDGE_F)], "wood2")
+    vw.line(0, WEDGE_F, WEDGE_L, WEDGE_R, "red")
+    vw.dim((0, 0), (WEDGE_L, 0), 5)
+    vw.dim((0, 0), (0, WEDGE_F), -5, f"{WEDGE_F}")
+    vw.dim((WEDGE_L, 0), (WEDGE_L, WEDGE_R), 5, f"{WEDGE_R}")
+    vw.dim((0, 150), (0, 150 - (150 - WEDGE_R)), -5, f"{150 - WEDGE_R}")
+    vw.text(WEDGE_L * 0.62, 36, "쐐기 ①", 2.8, bold=True)
+    vw.text(WEDGE_L * 0.38, 118, "쐐기 ② (뒤집어 씀)", 2.8, bold=True)
+    s.text(wx, wy + 150 * q + 14, f"빨간 선을 따라 자르면 같은 모양 2개: 앞 높이 {WEDGE_F}, 뒤 높이 {WEDGE_R}, 길이 {WEDGE_L} → 경사 {math.degrees(TILT):.0f}°.", 2.6)
+    s.text(wx, wy + 150 * q + 19, "목재상에 '왼쪽 위 20 mm 지점에서 오른쪽 위 130 mm 지점까지 한 번'이라고 부탁해도 됩니다.", 2.6, cls="mu")
+    # 받침 조립 (정면) — 1:5
+    c = CABS[1]
+    h = T + c["Hw"] + c["topT"]
+    ytop = Y_EDGE + h * math.cos(TILT) + D * math.sin(TILT)
+    q5 = 1 / 5
+    fx, fy = 300, 46
+    s.text(fx, 32, "쐐기 받침 정면 (앞에서, 1:5)", 3.4, bold=True)
+    vf = View(s, fx, fy, q5, 0, 215)
+    vf.line(-10, 0, W + 10, 0, "th")
+    vf.rect(0, Y_EDGE, W, ytop - Y_EDGE, "wood2")                   # 울림통 실루엣
+    vf.text(W / 2, ytop - 40, "멜로디 울림통", 2.6, cls="mu")
+    for x in WEDGE_X:
+        vf.rect(x - K18 / 2, 0, K18, WEDGE_R, "hid")                # 쐐기 (가려짐)
+    vf.rect(WEDGE_X[0] - K18 / 2, 0, LIP_L, LIP_H, "wood")          # 앞 턱
+    vf.text(W / 2, LIP_H / 2 - 4, "K2 앞 턱", 2.4, bold=True)
+    vf.dim((WEDGE_X[0] - K18 / 2, 0), (WEDGE_X[1] + K18 / 2, 0), 5, f"{LIP_L}")
+    vf.dim((0, ytop), (W, ytop), -4, f"{W}", 2.3)
+    s.text(fx, fy + 215 * q5 + 16, f"점선 = 쐐기 2개 (중심 x {WEDGE_X[0]} · {WEDGE_X[1]}, 간격 {WEDGE_X[1] - WEDGE_X[0]}).", 2.5, cls="mu")
+    s.text(fx, fy + 215 * q5 + 21, "고무발(x 40 · 460)은 쐐기 바깥이라 닿지 않습니다.", 2.5, cls="mu")
+    # 옆면 (1:3)
+    k3 = 1 / 3
+    zmin, zmax = -400, 40
+    ox, oy = 160, 140
+    s.text(ox, oy - 13, f"옆면 (1:3) · 오른쪽이 앞 · 멜로디 통을 얹은 모습 · {math.degrees(TILT):.1f}°", 3.4, bold=True)
+    vs = View(s, ox, oy, k3, zmin, 230)
+    vs.line(zmin, 0, zmax, 0, "th")
+    vs.poly([(0, 0), (-WEDGE_L, 0), (-WEDGE_L, WEDGE_R), (0, WEDGE_F)], "wood2")
+    vs.rect(0, 0, K18, LIP_H, "wood")                                 # 앞 턱 (앞쪽에 붙임)
+    vs.rect(-WEDGE_L - K18, 0, K18, LIP_H, "wood")                     # 뒤 연결대
+    vs.poly([(0, 0), (-WEDGE_L, 0), (-WEDGE_L, WEDGE_R), (0, WEDGE_F)], "l")
+    a, b = (0, WEDGE_F), (-WEDGE_L, WEDGE_R)
+    nx, ny = math.sin(TILT), math.cos(TILT)
+    vs.poly([a, b, (b[0] + nx * 0 + 0, b[1] + RUB / math.cos(TILT)), (a[0], a[1] + RUB / math.cos(TILT))], "rub")
+    vs.rect(-RUB, WEDGE_F + 5, RUB, LIP_H - WEDGE_F - 5, "rub")       # 앞 턱 고무
+    zE, yE = -U0, Y_EDGE
+    box = [box_world(0, 0, zE, yE), box_world(D, 0, zE, yE), box_world(D, h, zE, yE), box_world(0, h, zE, yE)]
+    vs.poly(box, "hid")
+    vs.poly([box_world(0, T, zE, yE), box_world(D, T, zE, yE)], "hid", close=False)
+    vs.poly([box_world(0, T + c["Hw"], zE, yE), box_world(D, T + c["Hw"], zE, yE)], "hid", close=False)
+    for md in sorted({d for _, d in c["motors"]}):
+        pts = [box_world(md - 22, h, zE, yE), box_world(md + 22, h, zE, yE), box_world(md + 22, h + 76, zE, yE), box_world(md - 22, h + 76, zE, yE)]
         vs.poly(pts, "hid")
-    mid = cab_world(c, D / 2, h / 2)
-    vs.text(mid[0], mid[1], "베이스 울림통", 2.6, cls="mu")
-    for d in (PADS[0][1], PADS[2][1]):
-        a, b2 = cab_world(c, d - 10, 0), cab_world(c, d + 10, 0)
-        a2, b3 = cab_world(c, d - 10, -PAD), cab_world(c, d + 10, -PAD)
-        vs.poly([a, b2, b3, a2], "rub")
-    lug = [cab_world(c, LUG_D, 0), cab_world(c, LUG_D + 3, 0), cab_world(c, LUG_D + 3, -LUG), cab_world(c, LUG_D, -LUG)]
-    vs.poly(lug, "stl")
-    vs.dim((ZR, 0), (ZF, 0), 5, f"{ZF - ZR:g}")
-    vs.dim((zmin + 5, FLOOR_Y + P / 2), (zmin + 5, Y_FRONT + P / 2), 0, f"{Y_FRONT + P / 2 - FLOOR_Y - P / 2:.0f}", 2.2)
-    vs.dim((zmin + 25, FLOOR_Y + P / 2), (zmin + 25, Y_REAR + P / 2), 0, f"{Y_REAR + P / 2 - FLOOR_Y - P / 2:.0f}", 2.2)
-    s.leader(*vs.p(ZF, Y_FRONT + P / 2), *vs.p(110, Y_FRONT - 40), "앞 가로대 E (기둥 H 위)", 2.5)
-    s.leader(*vs.p(ZR - P / 2, Y_REAR), *vs.p(-420, Y_REAR + 40), "뒤 가로대 E (기둥 G 위)", 2.5)
-    # 상세: 걸림 브래킷
-    dx0, dy0 = 22, 172
-    q = 1 / 2
-    s.text(dx0, dy0 - 2, "상세: 고무발 · 걸림 L앵글 (옆면 1:2)", 3.2, bold=True)
-    vd = View(s, dx0 + 6, dy0 + 6, q, -110, 200)
-    vd.rect(ZF - P / 2, Y_FRONT - P / 2, P, P, "alu2")
-    vd.rect(ZF - P / 2, Y_FRONT - P / 2 - 40, P, 40 - 0.01, "alu")
-    pts = [cab_world(c, 0, 0), cab_world(c, 150, 0), cab_world(c, 150, T), cab_world(c, 0, T)]
-    vd.poly(pts, "wood")
-    a, b2 = cab_world(c, PADS[0][1] - 10, 0), cab_world(c, PADS[0][1] + 10, 0)
-    a2, b3 = cab_world(c, PADS[0][1] - 10, -PAD), cab_world(c, PADS[0][1] + 10, -PAD)
-    vd.poly([a, b2, b3, a2], "rub")
-    vd.poly([cab_world(c, LUG_D, 0), cab_world(c, LUG_D + LUG, 0), cab_world(c, LUG_D + LUG, -3), cab_world(c, LUG_D + 3, -3),
-             cab_world(c, LUG_D + 3, -LUG), cab_world(c, LUG_D, -LUG)], "stl")
-    vd.poly([cab_world(c, LUG_D - 2, -6), cab_world(c, LUG_D, -6), cab_world(c, LUG_D, -LUG + 2), cab_world(c, LUG_D - 2, -LUG + 2)], "rub")
-    s.leader(*vd.p(*cab_world(c, PADS[0][1], -PAD / 2)), dx0 + 112, dy0 + 14, f"고무발 Ø20 × {PAD} (M6 볼트형)", 2.5)
-    s.leader(*vd.p(*cab_world(c, LUG_D + 1.5, -LUG + 6)), dx0 + 112, dy0 + 34, "L앵글 40 × 40 + 고무 테이프 2 mm", 2.5)
-    s.leader(*vd.p(ZF, Y_FRONT), dx0 + 112, dy0 + 52, "앞 가로대 E", 2.5)
-    s.leader(*vd.p(*cab_world(c, 120, T / 2)), dx0 + 112, dy0 + 4, "바닥판 W5 (12 mm)", 2.5)
-    s.text(dx0, dy0 + 78, "울림통은 고무발 위에 얹히기만 하고, 앞으로 미끄러지면 L앵글이 앞 가로대 뒷면에 걸립니다.", 2.5, cls="mu")
-    s.text(dx0, dy0 + 83, "가로대와 바닥판 사이 최소 간격 ≈ 8 mm (가로대 앞 모서리). 고무발이 낮으면 바닥판이 닿습니다.", 2.5, cls="mu")
-    # 부품표
-    rows = [["E", f"{CROSS}", "3", "앞 위 · 뒤 위 · 뒤 바닥"], ["F", f"{RAIL}", "3", "바닥 레일 (뒤 가로대에 맞닿음)"],
-            ["G", f"{RPOST}", "3", "뒤 기둥 (F 위)"], ["H", f"{FPOST}", "3", "앞 기둥 (F 위)"],
-            ["", "", "30", "코너 브래킷 (접합부 15곳 × 2)"], ["", "", "6", "고무발 (레일·가로대 아래 T너트)"]]
-    s.table(270, 172, [(12, "기호"), (18, "길이"), (12, "수량"), (66, "")], rows, size=2.6, rh=5.4)
-    s.text(270, 214, "접합: 기둥-레일은 앞뒤 두 면, 가로대-기둥은 좌우 두 면에 브래킷.", 2.5, cls="mu")
-    s.text(270, 219, "뒤 바닥 가로대는 레일 끝을 받치고, 레일 옆면 두 곳에 브래킷.", 2.5, cls="mu")
-    s.text(270, 224, "가로대 높이 = 고무발이 바닥판에 닿는 높이(계산값). 조립 후 흔들림 없는지 확인.", 2.5, cls="mu")
+    for d in (40, 320):
+        vs.poly([box_world(d - 10, 0, zE, yE), box_world(d + 10, 0, zE, yE), box_world(d + 10, -FOOT, zE, yE), box_world(d - 10, -FOOT, zE, yE)], "rub")
+    vs.dim((-WEDGE_L, 0), (0, 0), 5, f"{WEDGE_L}")
+    s.leader(*vs.p(K18 / 2, LIP_H * 0.6), *vs.p(60, 110), "K2 앞 턱: 울림통 앞판이 기대는 곳 (뒷면에 고무 테이프)", 2.5)
+    s.leader(*vs.p(-150, (WEDGE_F + WEDGE_R) / 2 - 10), *vs.p(-200, -55), "쐐기 ①② (경사면에 고무 테이프 3 mm)", 2.5, anchor="start")
+    s.leader(*vs.p(-WEDGE_L - K18 / 2, LIP_H * 0.6), *vs.p(-380, 70), "K2 뒤 연결대", 2.5)
+    s.leader(*vs.p(*box_world(40, -FOOT / 2, zE, yE)), *vs.p(30, 70), "고무발은 공중에 뜸 (쐐기 바깥쪽)", 2.5)
+    notes(s, 26, 196, [
+        "쐐기 받침 만들기",
+        "· 쐐기 2개를 x 100 · 400 (중심 간격 300)에 세우고,",
+        "  앞 턱과 뒤 연결대(K2)를 본드 + 나사로 붙입니다.",
+        "· 경사면과 앞 턱 뒷면에 고무 테이프 3 mm.",
+        "· 울림통은 얹기만 합니다. 앞으로 미끄러지면",
+        "  앞판이 앞 턱 위 모서리에 기댑니다.",
+        "· 베이스 통도 기울이고 싶으면 하나 더 만드세요.",
+    ], 3.0, 2.6)
     return s
 
 
 # ---------------------------------------------------------------------------
-def build(stock):
-    sheets = [sheet_profiles, sheet_wood, sheet_frames, sheet_tops, sheet_walls, sheet_stand]
-    N = len(sheets)
-    out = []
-    for i, fn in enumerate(sheets, 1):
-        out.append(fn(stock, i, N) if fn is sheet_profiles else fn(i, N))
-    return out
+# 도면 5: 전자부 판 · 전체 배치
+# ---------------------------------------------------------------------------
+def sheet_layout(n, N):
+    s = Svg()
+    s.frame(n, N, "전체 배치 · 전자부 판", "배치 1:10 · 전자부 1:3")
+    k = 1 / 10
+    ox, oy = 34, 46
+    s.text(22, 32, "책상 위 배치 (위에서, 1:10) · 아래가 앞", 3.4, bold=True)
+    v = View(s, ox, oy, k, -20, 690)                # 모델 y = 앞에서 깊이 (0 = 울림통 앞)
+    co = math.cos(TILT)
+    v.rect(0, 0, W, D, "wood2")
+    v.text(W / 2, 30, "베이스 울림통 (평평하게)", 2.6)
+    x1 = W + GAP
+    v.rect(x1 + WEDGE_X[0] - K18 / 2, -U0 - K18, LIP_L, WEDGE_L + U0 + 2 * K18, "hid")
+    v.rect(x1, 0, W, D * co, "wood")
+    v.text(x1 + W / 2, 30, f"멜로디 울림통 (쐐기 위 {math.degrees(TILT):.0f}°)", 2.6)
+    ex, ed = 350, 420
+    v.rect(ex, ed, ELEC[0], ELEC[1], "alu")
+    v.text(ex + ELEC[0] / 2, ed + ELEC[1] / 2 - 10, "전자부 판", 2.8, bold=True)
+    for c, x0 in zip(CABS, (0, x1)):
+        for mx, md in c["motors"]:
+            d = md if c["key"] == "bass" else md * co
+            a = v.p(x0 + mx, d)
+            b = v.p(x0 + mx + (1 if mx < 250 else -1) * 25, D + 25)
+            c2 = v.p(ex + ELEC[0] / 2 + (x0 + mx - 530) * 0.3, ed)
+            s.add(f'<polyline points="{f(a[0])},{f(a[1])} {f(b[0])},{f(b[1])} {f(c2[0])},{f(c2[1])}" fill="none" stroke="#b91c1c" stroke-width=".25" stroke-dasharray="1.2 .8"/>')
+            s.circle(*a, 1.1, "rub")
+    v.dim((0, -U0 - K18), (x1 + W, -U0 - K18), 6, f"{x1 + W}")
+    v.dim((x1 + W, -U0 - K18), (x1 + W, ed + ELEC[1]), 6, f"약 {round(ed + ELEC[1] + U0 + K18, -1):.0f}")
+    notes(s, 22, oy + 92, [
+        "· 빨간 점선 = 모터 선. 모터는 상판 바깥에 있으므로 선은 상판 위를 지나 뒤쪽으로 내려옵니다.",
+        "  상판에 닿아 떨리지 않게 펠트 붙은 케이블 클립으로 2~3군데 고정하고, 울림통과 전자부 사이는 여유 있게.",
+        "· 전자부 판은 울림통에 붙이지 말고 따로 둡니다(뒤나 옆 어디든). 책상 깊이 약 70 cm가 필요합니다.",
+        "· 울림통 사이 60 mm는 손이 들어갈 정도면 됩니다. 붙여 놓아도 소리에는 문제없습니다.",
+    ], 2.7, 2.6)
+    # 전자부 판 (1:3)
+    q = 1 / 3
+    bx, by = 250, 44
+    s.text(bx, 32, f"W6 전자부 판 {ELEC[0]} × {ELEC[1]} (1:3) · 아래가 앞", 3.4, bold=True)
+    ve = View(s, bx, by, q, 0, ELEC[1])
+    ve.rect(0, 0, ELEC[0], ELEC[1], "wood")
+    for x, y in [(30, 30), (330, 30), (30, 210), (330, 210)]:
+        ve.circle(x, y, 10, "hid")
+    parts = [((10, 10, 215, 115), "alu2", "24 V 5 A 전원"), ((240, 10, 101, 53), "alu", "Arduino Mega"),
+             ((10, 135, 240, 95), "alu", "드라이버 8개 (A4988/DRV8825)"), ((265, 145, 60, 60), "rub", "")]
+    for (x, y, w, h), cls, lab in parts:
+        ve.rect(x, y, w, h, cls)
+        if lab:
+            ve.text(x + w / 2, y + h / 2 - 1, lab, 2.6, bold=True)
+    s.add(f'<text x="{f(ve.p(295, 175)[0])}" y="{f(ve.p(295, 175)[1] + 1)}" font-size="2.6" text-anchor="middle" fill="#fff">팬 60</text>')
+    ve.dim((0, 0), (ELEC[0], 0), 5)
+    ve.dim((ELEC[0], 0), (ELEC[0], ELEC[1]), -5)
+    notes(s, bx, by + ELEC[1] * q + 14, [
+        "· 팬은 드라이버 방열판 쪽으로 바람이 가게.",
+        "· 전원(AC 쪽)은 덮개가 있는 제품을 쓰고, 판 앞쪽 가장자리에.",
+        "· Mega·드라이버 보드는 M3 서포트로 띄워서 고정.",
+        "· 바닥에 고무발 4개(점선 원, 부품 아래).",
+        "· 배선·전류 설정은 docs/hardware.md.",
+    ], 2.7, 2.6)
+    return s
 
 
-def readme(stock):
-    plist = profile_list(stock)
-    plan = cut_plan(stock)
+# ---------------------------------------------------------------------------
+def build():
+    sheets = [sheet_cuts, sheet_boxes, sheet_tops, sheet_cradle, sheet_layout]
+    return [fn(i, len(sheets)) for i, fn in enumerate(sheets, 1)]
+
+
+def readme():
     L = ["# 조립 도면 · 재단 목록", "",
-         "NEMA17 8개 · 울림통 2개 · 3030 거치대 시제품([../prototype/](../prototype/))을 만들기 위한 재단 목록과 도면입니다.",
-         "이 파일과 도면은 `make_drawings.py` 가 만듭니다. 치수를 바꾸려면 스크립트 위쪽 값을 고친 뒤 다시 실행하세요.", "",
-         "- **도면 (A3 6장):** [drawings.pdf](drawings.pdf) · 브라우저로 보기 [drawings.html](drawings.html)",
-         "- 막대 길이가 다르면: `python3 docs/build/make_drawings.py --list --stock 1000`", "",
-         "| 1. 프로파일 재단 | 2. 판재 재단 | 3. 프레임 |", "|---|---|---|",
+         "나무 울림통 2개(모터 4개씩) + 고무발 + 멜로디 통용 쐐기 받침 + 전자부 판 구성입니다. 알루미늄 프로파일과 거치대는 쓰지 않습니다.",
+         "3D 모델: [../prototype/](../prototype/). 이 파일과 도면은 `make_drawings.py` 가 만듭니다(치수를 바꾸면 다시 실행).", "",
+         "- **도면 (A3 5장):** [drawings.pdf](drawings.pdf) · 브라우저로 보기 [drawings.html](drawings.html)", "",
+         "| 1. 재단 목록 | 2. 울림통 | 3. 상판 · 브리지 |", "|---|---|---|",
          "| ![](images/sheet-1.png) | ![](images/sheet-2.png) | ![](images/sheet-3.png) |",
-         "| **4. 상판 · 브리지** | **5. 벽판 · 바닥판** | **6. 거치대** |",
-         "| ![](images/sheet-4.png) | ![](images/sheet-5.png) | ![](images/sheet-6.png) |", "",
-         "## 1. 3030 프로파일", "",
-         "| 기호 | 길이 (mm) | 수량 | 용도 |", "|---|--:|--:|---|"]
-    L += [f"| {k} | {Lg} | {q} | {n}{' (' + m + ')' if m else ''} |" for k, Lg, q, n, m in plist]
-    L += ["", f"합계 {sum(q for _, _, q, *_ in plist)}개, 총 {sum(a * b for _, a, b, *_ in plist) / 1000:.2f} m. "
-          f"{stock} mm 막대 **{len(plan)}개**로 자를 때(톱날 3 mm, 끝 정리 5 mm):", "", "```"]
-    L += [f"막대 {i}: " + " + ".join(f"{k}{Lg}" for k, Lg in b["parts"]) + f"   (남음 {stock - b['used']})" for i, b in enumerate(plan, 1)]
-    L += ["```", "", "## 2. 판재", "", "| 기호 | 크기 (mm) | 두께 | 수량 | 이름 |", "|---|---|--:|--:|---|"]
-    L += [f"| {k} | {w} × {h} | {t} | {q} | {n} |" for k, w, h, t, q, n, _ in WOOD]
-    L += ["", "12 mm 판은 1220 × 2440 한 장의 절반 정도면 됩니다. 목재상 재단 서비스에 위 표를 그대로 주면 됩니다.", "",
+         "| **4. 바닥판 · 쐐기 받침** | **5. 배치 · 전자부** | |",
+         "| ![](images/sheet-4.png) | ![](images/sheet-5.png) | |", "",
+         "## 1. 합판", "", "| 기호 | 크기 (mm) | 두께 | 수량 | 이름 |", "|---|---|--:|--:|---|"]
+    L += [f"| {k} | {w} × {h} | {t} | {q} | {nm} |" for k, w, h, t, q, nm, _ in PLY]
+    L += ["", "목재상 재단 서비스에 이 표를 그대로 주면 됩니다. 12 mm는 반장(1220 × 1220) 한 장이면 충분합니다.", "",
+          "## 2. 각재", "", "| 기호 | 길이 (mm) | 수량 | 단면 | 이름 |", "|---|--:|--:|---|---|"]
+    L += [f"| {k} | {Lg} | {q} | {sec} | {nm} |" for k, Lg, q, sec, nm in STICKS]
+    L += ["", "20 × 20은 1.8 m 세 개, 30 × 30(단단한 나무)은 1 m 한 개면 됩니다.", "",
           "## 3. 하드웨어", "", "| 부품 | 수량 | 비고 |", "|---|--:|---|"]
-    L += [f"| {n} | {q} | {m} |" for n, q, m in hardware()]
+    L += [f"| {nm} | {q} | {m} |" for nm, q, m in hardware()]
+    b, m = CABS
     L += ["", "## 4. 설계 요약", "",
-          f"- 울림통 바깥 {W} × {D} mm. 3030 프레임({FW} × {FD})을 짜고 **12 mm 합판을 프레임 바깥에 볼트로** 붙입니다.",
-          "  3030 홈은 폭 8 mm라 12 mm 판을 끼울 수 없어서, 판이 프레임을 바깥에서 덮는 방식입니다. 판을 떼었다 붙이며 실험하기도 쉽습니다.",
-          f"- 베이스 통: 프레임 높이 {CABS[0]['Hf']}, 내부 ≈ {volume_l(CABS[0]):.0f} L, 상판 {CABS[0]['topT']} mm, 사운드홀 Ø{CABS[0]['hole']} → ≈ {CABS[0]['f']} Hz.",
-          f"- 멜로디 통: 프레임 높이 {CABS[1]['Hf']}(위·아래 링을 바로 포갬), 내부 ≈ {volume_l(CABS[1]):.1f} L, 상판 {CABS[1]['topT']} mm, 사운드홀 Ø{CABS[1]['hole']} → ≈ {CABS[1]['f']} Hz.",
-          "  (높이를 키우면 170 Hz를 맞추는 사운드홀이 Ø150 이상으로 커져서 낮게 만들었습니다.)",
-          f"- 모터 브리지(3030 × {BRIDGE})는 상판의 **진동하는 부분 안쪽**에만 놓이고(프레임 띠에 걸치지 않음), 상판 안쪽에서 M6 볼트 2개로 고정합니다. 안쪽에 3 mm 받침판을 붙여 얇은 상판이 갈라지지 않게 합니다.",
-          f"- 거치대는 25° 경사. 울림통은 바닥의 고무발(Ø20 × {PAD})로 가로대에 얹히고, 바닥의 L앵글이 앞 가로대 뒷면에 걸려 앞으로 미끄러지지 않습니다.",
+          f"- 울림통 바깥 {W} × {D} mm, 12 mm 합판 상자. 이음매는 모두 본드 + 나사라서 공기가 새지 않습니다.",
+          f"- 상판은 안쪽 위 둘레의 테두리 각재(20 × 20)에 나사 인서트 + M5 볼트 24개로 고정합니다. 떼었다 붙일 수 있어서 상판 두께·사운드홀 실험이 쉽습니다.",
+          f"- 베이스 통: 벽 높이 {b['Hw']}, 내부 ≈ {volume_l(b):.0f} L, 상판 {b['topT']} mm, 사운드홀 Ø{b['hole']} → ≈ {res_hz(b):.0f} Hz. 책상 위에 평평하게.",
+          f"- 멜로디 통: 벽 높이 {m['Hw']}, 내부 ≈ {volume_l(m):.1f} L, 상판 {m['topT']} mm, 사운드홀 Ø{m['hole']} → ≈ {res_hz(m):.0f} Hz. 쐐기 받침 위에 {math.degrees(TILT):.0f}°로.",
+          "- 모터 브리지는 단단한 나무 30 × 30 × 120. 상판 안쪽(받침판 3 mm)에서 나무나사 2개로 고정하고, 진동하는 영역(끝에서 32 mm 안쪽)에만 놓입니다.",
+          "- 모터는 상판 바깥에 있으므로 모터 선은 상판 위를 지나 뒤쪽으로 내려 전자부 판으로 갑니다. 펠트 클립으로 고정해 떨리지 않게 합니다.",
           "", "## 5. 조립 순서", "",
-          "1. 프로파일과 판재를 재단합니다(도면 1, 2).",
-          "2. 울림통 프레임: 링 2개를 평평한 바닥에서 짜고, 대각선 길이(583 mm)가 같은지 확인한 뒤 조입니다. 베이스 통은 기둥 C로 두 링을 잇고, 멜로디 통은 두 링을 바로 포개 일자 플레이트로 잇습니다(도면 3).",
-          "3. 판재에 볼트 구멍을 뚫습니다. 판을 프레임에 대고 홈 위치를 표시해서 뚫으면 정확합니다(도면 4, 5).",
-          "4. 바닥판 → 옆판 → 앞판·뒤판 순서로 프레임 바깥에 볼트 고정. 맞닿는 면에는 실리콘을 얇게 발라 공기가 새지 않게 합니다.",
-          "5. 상판에 받침판을 본드로 붙이고, 브리지를 고정한 다음 모터를 답니다. 모터 선은 사운드홀로 빼냅니다.",
-          "6. 상판을 프레임 위에 올려 24개 볼트를 대각선 순서로 고르게 조입니다. 상판과 프레임 사이에는 고무나 스펀지를 넣지 않습니다.",
-          "7. 거치대를 조립하고 선반(W6)에 전자부를 올립니다(도면 6).",
-          "8. 울림통 바닥에 고무발과 걸림 L앵글을 달고 거치대에 올립니다. L앵글은 앞 가로대 뒷면에 닿는 위치에서 고정합니다.",
-          "9. 데모곡을 틀고 덜컹거리는 곳(볼트 풀림, 선이 판에 닿음)을 찾아 잡습니다([../acoustic-design.md](../acoustic-design.md)의 점검 목록).", ""]
+          "1. 합판·각재를 재단해서 받습니다(도면 1).",
+          "2. 울림통: 바닥판 위에 벽 4장을 본드 + 나사로 세우고, 모서리 블록과 테두리 각재를 붙입니다(도면 2). 하루 굳힙니다.",
+          "3. 상판을 올려 볼트 자리를 표시하고, 테두리 각재에 인서트를 박습니다.",
+          "4. 상판에 사운드홀과 구멍을 뚫고, 안쪽에 받침판을 붙입니다. 브리지를 안쪽에서 나사로 고정하고 모터를 답니다(도면 3).",
+          "5. 상판을 올려 24개 볼트를 대각선 순서로 고르게 조입니다. 상판과 테두리 사이에 고무·스펀지는 넣지 않습니다.",
+          "6. 바닥에 고무발 4개(도면 4). 멜로디 통용 쐐기 받침을 만듭니다.",
+          "7. 전자부 판에 전원·Mega·드라이버·팬을 올리고 배선합니다(도면 5, [../hardware.md](../hardware.md)).",
+          "8. 데모곡을 틀고 덜컹거리는 곳(볼트 풀림, 선이 상판에 닿음)을 찾아 잡습니다([../acoustic-design.md](../acoustic-design.md)의 점검 목록).", ""]
     with open(os.path.join(OUT, "README.md"), "w", encoding="utf-8") as fp:
         fp.write("\n".join(L))
 
@@ -958,36 +802,28 @@ html, body {{ margin: 0; background: #d6d3ce }}
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--stock", type=int, default=2000, help="프로파일 막대 길이 mm (기본 2000)")
-    ap.add_argument("--list", action="store_true", help="재단 목록과 막대 배치만 출력")
+    ap.add_argument("--list", action="store_true", help="재단 목록과 하드웨어만 출력")
     a = ap.parse_args()
     if a.list:
-        print("3030 재단 목록")
-        plist = profile_list(a.stock)
-        for k, L, q, name, note in plist:
-            print(f"  {k}  {L:5d} mm × {q:2d}   {name} {note}")
-        print(f"  총 {sum(L * q for _, L, q, *_ in plist) / 1000:.2f} m")
-        plan = cut_plan(a.stock)
-        if plan is None:
-            print(f"{a.stock} mm 막대로는 {CROSS} mm를 자를 수 없습니다.")
-        else:
-            print(f"\n{a.stock} mm 막대 {len(plan)}개:")
-            for i, b in enumerate(plan, 1):
-                print(f"  {i}: " + " + ".join(f"{k}{L}" for k, L in b["parts"]) + f"  (남음 {a.stock - b['used']})")
-        print("\n판재")
-        for k, w, h, t, q, name, _ in WOOD:
-            print(f"  {k}  {w} × {h} × {t} mm × {q}   {name}")
+        print("합판")
+        for k, w, h, t, q, nm, _ in PLY:
+            print(f"  {k}  {w} × {h} × {t} mm × {q}   {nm}")
+        print("\n각재")
+        for k, L, q, sec, nm in STICKS:
+            print(f"  {k}  {L} mm × {q}  ({sec})  {nm}")
+        print("\n울림통")
+        for c in CABS:
+            print(f"  {c['name']}: 벽 {c['Hw']}, 내부 {volume_l(c):.2f} L, 사운드홀 Ø{c['hole']} → {res_hz(c):.1f} Hz")
         print("\n하드웨어")
-        for name, q, note in hardware():
-            print(f"  {q:4d}  {name}  — {note}")
+        for nm, q, m in hardware():
+            print(f"  {q:4d}  {nm}  — {m}")
         return
-    sheets = build(a.stock)
+    sheets = build()
     body = "\n".join(f'<div class="sheet">{s.svg()}</div>' for s in sheets)
     with open(os.path.join(OUT, "drawings.html"), "w", encoding="utf-8") as fp:
         fp.write(PAGE.format(body=body))
-    readme(a.stock)
-    print(f"drawings.html, README.md 생성 ({len(sheets)}장, 막대 {a.stock} mm 기준)")
-    print("PDF: drawings.html 을 브라우저로 열어 A3 가로로 인쇄하거나 PDF로 저장")
+    readme()
+    print(f"drawings.html, README.md 생성 ({len(sheets)}장)")
 
 
 if __name__ == "__main__":

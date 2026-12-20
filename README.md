@@ -11,7 +11,7 @@
 
 시제품 3D 모델: [정면](docs/prototype/images/front.png) · [위](docs/prototype/images/top.png) · [모터 확대](docs/prototype/images/detail.png) · [뒤(전자부)](docs/prototype/images/rear.png) · [옆](docs/prototype/images/side.png) · 돌려 보기: `docs/prototype/prototype.html` 을 내려받아 브라우저로 열기
 
-**조립 도면 · 재단 목록:** [docs/build/](docs/build/) — 3030 재단 40개(2 m 막대 7개), 판재 재단, A3 도면 6장([PDF](docs/build/drawings.pdf))
+**조립 도면 · 재단 목록:** [docs/build/](docs/build/) — 나무만 사용(알루미늄 프로파일·거치대 없음): 합판 재단표, 각재 20 × 20 · 30 × 30, A3 도면 5장([PDF](docs/build/drawings.pdf))
 
 ## 웹 연주기 🎹
 

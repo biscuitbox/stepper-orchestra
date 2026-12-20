@@ -4,9 +4,9 @@ import { noteName } from './midifile.js';
 // 시제품 3D 모델(docs/prototype/scene.js)과 같은 위치 (상판 위 mm, [가로, 앞에서부터 깊이])
 const BOX_W = 500, BOX_D = 360;
 const LAYOUTS = {
-  bass: { title: '베이스 울림통', sub: '공명 ≈ 80 Hz', motors: [[115, 95], [270, 80], [130, 265], [285, 250]], hole: [420, 185], holeD: 60, wood: ['#e7c896', '#d7b27a'] },
-  melody: { title: '멜로디 울림통', sub: '공명 ≈ 170 Hz', motors: [[400, 95], [255, 80], [390, 265], [245, 250]], hole: [95, 170], holeD: 120, wood: ['#f3e2bb', '#e5cf9f'] },
-  single: { title: '울림통', sub: '공명 ≈ 100 Hz', motors: [[125, 95], [300, 80], [140, 265], [315, 250]], hole: [420, 185], holeD: 80, wood: ['#e7c896', '#d7b27a'] },
+  bass: { title: '베이스 울림통', sub: '공명 ≈ 80 Hz', motors: [[150, 110], [320, 110], [180, 250], [350, 250]], hole: [390, 180], holeD: 70, wood: ['#e7c896', '#d7b27a'] },
+  melody: { title: '멜로디 울림통', sub: '공명 ≈ 170 Hz', motors: [[350, 110], [180, 110], [320, 250], [150, 250]], hole: [110, 180], holeD: 80, wood: ['#f3e2bb', '#e5cf9f'] },
+  single: { title: '울림통', sub: '공명 ≈ 100 Hz', motors: [[150, 110], [320, 110], [180, 250], [350, 250]], hole: [390, 180], holeD: 80, wood: ['#e7c896', '#d7b27a'] },
 };
 
 export function noteColor(note, alpha = 1, light = 58) {
@@ -183,12 +183,12 @@ export class Stage {
     const k = this.geom.k;
     const bw = 120 * k, bh = 30 * k, ms = 42 * k;
 
-    // 브리지 (3030)
-    ctx.fillStyle = '#9aa1a8';
+    // 나무 브리지 30 x 30 x 120
+    ctx.fillStyle = '#9a6538';
     roundRect(ctx, p.x - bw / 2, p.y - bh / 2, bw, bh, 2);
     ctx.fill();
-    ctx.fillStyle = '#6f767e';
-    ctx.fillRect(p.x - bw / 2 + 3, p.y - 1.5, bw - 6, 3);
+    ctx.fillStyle = '#7d4f2b';
+    ctx.fillRect(p.x - bw / 2 + 3, p.y - 1, bw - 6, 2);
 
     // 진동 링
     let jx = 0, jy = 0;

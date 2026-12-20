@@ -7,28 +7,34 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 // ---------------------------------------------------------------------
 // 설계 치수
 // ---------------------------------------------------------------------
-const P = 30;                 // 3030 프로파일
-const TILT = THREE.MathUtils.degToRad(25);
-const Y0 = 130;               // 울림통 앞쪽 아래 모서리 높이
-const FEET = 15;              // 고무발 높이 (Ø20 x 15, M6 볼트형)
-const CAB_W = 500, CAB_D = 360; // 울림통 바깥 크기 (판재 포함)
+const TILT = Math.atan2(130 - 20, 300); // 쐐기 경사 ≈ 20.1° (앞 20, 뒤 130, 길이 300)
+const FEET = 15;              // 고무발 높이 (Ø20 x 15, 나사형)
+const CAB_W = 500, CAB_D = 360; // 울림통 바깥 크기 (상판·바닥판 크기)
 const GAP = 60;               // 두 울림통 사이
-const T = 12;                 // 벽판·바닥판 합판 두께 (프레임 바깥에 볼트 고정)
-const FW = CAB_W - 2 * T, FD = CAB_D - 2 * T;  // 프레임 바깥 크기 476 x 336
+const T = 12;                 // 벽판·바닥판 합판 두께
+const LIN = 20;               // 상판 받침 테두리 각재 20 x 20
+const RUB = 3;                // 고무 테이프
+const U0 = 9;                 // 멜로디 통 앞 모서리 ↔ 앞 턱 뒷면
+const Y_EDGE = 20 + U0 * Math.tan(TILT) + RUB / Math.cos(TILT);  // 멜로디 통 앞 아래 모서리 높이
+const INS_X = Array.from({ length: 8 }, (_, i) => Math.round(22 + (i * 456) / 7));  // 상판 볼트 (끝에서 22)
+const INS_D = Array.from({ length: 6 }, (_, i) => Math.round(22 + (i * 316) / 5));
+const FOOT_XD = [[40, 40], [460, 40], [40, 320], [460, 320]];
 
-// Hf = 프레임 높이, hole/motors = 상판 좌표 (왼쪽 끝에서 가로, 앞 끝에서 깊이) — docs/build 도면과 같은 값
+// Hw = 벽 높이, hole/motors = 상판 좌표 (왼쪽 끝에서 가로, 앞 끝에서 깊이) — docs/build 도면과 같은 값
 const CABINETS = [
   {
-    key: 'bass', x0: 0, Hf: 180, topT: 4, holeD: 65, hole: [390, 180],
+    key: 'bass', x0: 0, Hw: 180, topT: 4, holeD: 70, hole: [390, 180],
     topColor: 0xe2c08e,
     motors: [[150, 110], [320, 110], [180, 250], [350, 250]],
   },
   {
-    key: 'melody', x0: CAB_W + GAP, Hf: 60, topT: 3, holeD: 80, hole: [110, 180],
+    key: 'melody', x0: CAB_W + GAP, Hw: 50, topT: 3, holeD: 80, hole: [110, 180],
     topColor: 0xf1dcae,
     motors: [[350, 110], [180, 110], [320, 250], [150, 250]],
   },
 ];
+// 전자부 판 360 x 240 (울림통 뒤, 책상 위)
+const ELEC = { x: 350, z: -420, w: 360, d: 240 };
 
 // ---------------------------------------------------------------------
 // 렌더러 / 장면
@@ -59,7 +65,7 @@ sun.castShadow = true;
 sun.shadow.mapSize.set(4096, 4096);
 Object.assign(sun.shadow.camera, { left: -1100, right: 1100, top: 1100, bottom: -1100, near: 100, far: 5000 });
 sun.shadow.bias = -0.0004;
-sun.target.position.set(530, 0, -170);
+sun.target.position.set(530, 0, -330);
 scene.add(sun, sun.target);
 const fill = new THREE.DirectionalLight(0xfff4e6, 0.6);
 fill.position.set(1600, 600, -900);
@@ -77,19 +83,19 @@ scene.add(ground);
 // 재질
 // ---------------------------------------------------------------------
 const M = {
-  alu: new THREE.MeshStandardMaterial({ color: 0xc8cdd3, metalness: 0.55, roughness: 0.38 }),
-  slot: new THREE.MeshStandardMaterial({ color: 0x6d737b, metalness: 0.4, roughness: 0.6 }),
-  side: new THREE.MeshStandardMaterial({ color: 0xa97b4f, roughness: 0.75 }),
+  ply: new THREE.MeshStandardMaterial({ color: 0xc9a172, roughness: 0.72 }),
+  ply18: new THREE.MeshStandardMaterial({ color: 0xb98d5c, roughness: 0.72 }),
+  stick: new THREE.MeshStandardMaterial({ color: 0xd8b98a, roughness: 0.75 }),
+  bridge: new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.55 }),
+  fan: new THREE.MeshStandardMaterial({ color: 0x2f3237, roughness: 0.7 }),
   motor: new THREE.MeshStandardMaterial({ color: 0x24262a, metalness: 0.35, roughness: 0.45 }),
   cap: new THREE.MeshStandardMaterial({ color: 0xa3a8ae, metalness: 0.7, roughness: 0.3 }),
   shaft: new THREE.MeshStandardMaterial({ color: 0xe0e3e6, metalness: 0.9, roughness: 0.2 }),
   bracket: new THREE.MeshStandardMaterial({ color: 0x3b4047, metalness: 0.5, roughness: 0.4 }),
-  angle: new THREE.MeshStandardMaterial({ color: 0x8d949c, metalness: 0.6, roughness: 0.35 }),
   rubber: new THREE.MeshStandardMaterial({ color: 0x151515, roughness: 0.9 }),
   bolt: new THREE.MeshStandardMaterial({ color: 0x55595f, metalness: 0.7, roughness: 0.3 }),
   dark: new THREE.MeshBasicMaterial({ color: 0x140e09 }),
   conn: new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: 0.6 }),
-  shelf: new THREE.MeshStandardMaterial({ color: 0x2f3237, roughness: 0.7 }),
   psu: new THREE.MeshStandardMaterial({ color: 0xb4b9bf, metalness: 0.6, roughness: 0.35 }),
   mega: new THREE.MeshStandardMaterial({ color: 0x1d5fa6, roughness: 0.6 }),
   pcb: new THREE.MeshStandardMaterial({ color: 0x1f6b45, roughness: 0.6 }),
@@ -123,26 +129,6 @@ function cyl(r, h, mat, x, y, z, parent, axis = 'y', seg = 32) {
   if (axis === 'z') m.rotation.x = Math.PI / 2;
   return m;
 }
-// 3030 프로파일: axis 방향으로 길이 len, 중심 (x,y,z). 네 면에 홈 표시
-function profile(len, axis, x, y, z, parent) {
-  const g = new THREE.Group();
-  g.position.set(x, y, z);
-  parent.add(g);
-  const dims = { x: [len, P, P], y: [P, len, P], z: [P, P, len] }[axis];
-  box(...dims, M.alu, 0, 0, 0, g);
-  const s = 8, e = 0.6, L = len - 4;
-  if (axis === 'x') {
-    box(L, s, e, M.slot, 0, 0, P / 2, g); box(L, s, e, M.slot, 0, 0, -P / 2, g);
-    box(L, e, s, M.slot, 0, P / 2, 0, g); box(L, e, s, M.slot, 0, -P / 2, 0, g);
-  } else if (axis === 'y') {
-    box(s, L, e, M.slot, 0, 0, P / 2, g); box(s, L, e, M.slot, 0, 0, -P / 2, g);
-    box(e, L, s, M.slot, P / 2, 0, 0, g); box(e, L, s, M.slot, -P / 2, 0, 0, g);
-  } else {
-    box(s, e, L, M.slot, 0, P / 2, 0, g); box(s, e, L, M.slot, 0, -P / 2, 0, g);
-    box(e, s, L, M.slot, P / 2, 0, 0, g); box(e, s, L, M.slot, -P / 2, 0, 0, g);
-  }
-  return g;
-}
 const anchors = {};
 function anchor(name, x, y, z, parent) {
   const o = new THREE.Object3D();
@@ -152,17 +138,17 @@ function anchor(name, x, y, z, parent) {
 }
 
 // ---------------------------------------------------------------------
-// 모터 유닛: 3030 브리지 120mm + L브래킷 + NEMA17 (축은 상판과 평행, 브리지와 직각)
-// 브리지는 상판 안쪽에서 올린 M6 볼트 2개로 고정 (상판 안쪽에 3 mm 브리지 받침판)
+// 모터 유닛: 나무 브리지 30 x 30 x 120 + L브래킷 + NEMA17 (축은 상판과 평행, 브리지와 직각)
+// 브리지는 상판 안쪽에서 올린 나무나사 4 x 30 두 개로 고정 (상판 안쪽에 3 mm 받침판)
 // (cx, cd) = 상판 위 위치 (가로, 앞에서부터 깊이), top = 상판 윗면 높이
 // ---------------------------------------------------------------------
+const BS = 30;
 function motorUnit(parent, cx, cd, top, tag) {
   const z = -cd;
-  const BL = 120;
-  profile(BL, 'x', cx, top + P / 2, z, parent);   // 상판 아래에서 M6 볼트 2개(±50 mm)로 고정
-  const baseTop = top + P + 4;
+  box(120, BS, BS, M.bridge, cx, top + BS / 2, z, parent);
+  const baseTop = top + BS + 4;
   // NEMA17 L브래킷
-  box(50, 4, 44, M.bracket, cx, top + P + 2, z, parent);
+  box(50, 4, 44, M.bracket, cx, top + BS + 2, z, parent);
   box(50, 52, 4, M.bracket, cx, baseTop + 26, z + 24, parent);
   // 모터 몸체 (42 x 42 x 40)
   const my = baseTop + 25;
@@ -173,50 +159,43 @@ function motorUnit(parent, cx, cd, top, tag) {
   cyl(2.5, 24, M.shaft, cx, my, z + 38, parent, 'z', 16);
   box(16, 7, 9, M.conn, cx, my + 24, z - 14, parent);
   anchor(`${tag}`, cx, my + 21, z, parent);
+  anchor(`${tag}-plug`, cx, my + 27.5, z - 14, parent);
 }
 
 // ---------------------------------------------------------------------
-// 울림통: 3030 프레임(476 x 336) + 12 mm 합판 벽판·바닥판을 프레임 바깥에 볼트 고정
-//         + 상판(프레임 위에 볼트 고정). 로컬 원점 = 바닥판 아래 앞-왼쪽 모서리, 깊이는 -z
+// 울림통: 12 mm 합판 상자 (본드 + 나사). 바닥판 위에 벽, 앞·뒤판이 옆판 끝을 덮음.
+//         위쪽 안둘레에 테두리 각재 20 x 20, 그 위에 상판을 M5 볼트(나사 인서트)로 고정.
+//         로컬 원점 = 바닥판 아래 앞-왼쪽 모서리, 깊이는 -z
 // ---------------------------------------------------------------------
 function cabinet(spec) {
-  const { Hf, topT, holeD, hole, motors, key } = spec;
+  const { Hw, topT, holeD, hole, motors, key } = spec;
   const W = CAB_W, D = CAB_D;
-  const H = T + Hf;            // 상판 아랫면 높이
+  const H = T + Hw;            // 상판 아랫면 높이
   const g = new THREE.Group();
 
-  // 프레임 (위·아래 링 + 기둥)
-  for (const y of [T + P / 2, T + Hf - P / 2]) {
-    profile(FW, 'x', W / 2, y, -T - P / 2, g);
-    profile(FW, 'x', W / 2, y, -D + T + P / 2, g);
-    profile(FD - 2 * P, 'z', T + P / 2, y, -D / 2, g);
-    profile(FD - 2 * P, 'z', W - T - P / 2, y, -D / 2, g);
-  }
-  if (Hf > 2 * P) {
-    for (const [x, z] of [[T + P / 2, -T - P / 2], [W - T - P / 2, -T - P / 2], [T + P / 2, -D + T + P / 2], [W - T - P / 2, -D + T + P / 2]])
-      profile(Hf - 2 * P, 'y', x, T + Hf / 2, z, g);
-  }
-
-  // 바닥판 + 벽판 (앞·뒤판이 옆판 끝을 덮음)
-  box(W, T, D, M.side, W / 2, T / 2, -D / 2, g);
-  box(W, Hf, T, M.side, W / 2, T + Hf / 2, -T / 2, g);
-  box(W, Hf, T, M.side, W / 2, T + Hf / 2, -D + T / 2, g);
-  box(T, Hf, FD, M.side, T / 2, T + Hf / 2, -D / 2, g);
-  box(T, Hf, FD, M.side, W - T / 2, T + Hf / 2, -D / 2, g);
-  // 벽판 볼트 머리 (앞판)
-  for (let i = 0; i < 7; i++) {
-    const x = 27 + (i * 446) / 6;
-    for (const y of Hf > 2 * P ? [T + 15, T + Hf - 15] : [T + 15, T + 45]) cyl(3.6, 2, M.bolt, x, y, 1, g, 'z', 16);
+  // 바닥판 + 벽판
+  box(W, T, D, M.ply, W / 2, T / 2, -D / 2, g);
+  box(W, Hw, T, M.ply, W / 2, T + Hw / 2, -T / 2, g);
+  box(W, Hw, T, M.ply, W / 2, T + Hw / 2, -D + T / 2, g);
+  box(T, Hw, D - 2 * T, M.ply, T / 2, T + Hw / 2, -D / 2, g);
+  box(T, Hw, D - 2 * T, M.ply, W - T / 2, T + Hw / 2, -D / 2, g);
+  // 테두리 각재 + 모서리 블록 (안쪽)
+  const yl = H - LIN / 2;
+  box(W - 2 * T, LIN, LIN, M.stick, W / 2, yl, -T - LIN / 2, g);
+  box(W - 2 * T, LIN, LIN, M.stick, W / 2, yl, -D + T + LIN / 2, g);
+  box(LIN, LIN, D - 2 * T - 2 * LIN, M.stick, T + LIN / 2, yl, -D / 2, g);
+  box(LIN, LIN, D - 2 * T - 2 * LIN, M.stick, W - T - LIN / 2, yl, -D / 2, g);
+  for (const [x, z] of [[T + LIN / 2, -T - LIN / 2], [W - T - LIN / 2, -T - LIN / 2], [T + LIN / 2, -D + T + LIN / 2], [W - T - LIN / 2, -D + T + LIN / 2]])
+    if (Hw > LIN) box(LIN, Hw - LIN, LIN, M.stick, x, T + (Hw - LIN) / 2, z, g);
+  // 앞판 나사 머리 (옆판 끝면으로, 약 100 mm 간격) + 바닥 나사
+  for (const x of [T / 2, W - T / 2]) {
+    const n = Math.max(2, Math.round(Hw / 70) + 1);
+    for (let i = 0; i < n; i++) cyl(3.5, 1.2, M.bolt, x, T + 15 + (i * (Hw - 30)) / (n - 1), 0.6, g, 'z', 12);
   }
 
-  // 고무발 Ø20 x 15 (M6 볼트형, 바닥판 관통) — 거치대 가로대 위에 놓임
-  for (const x of [60, W - 60]) for (const d of [50, 320]) cyl(10, PAD, M.rubber, x, -PAD / 2, -d, g);
-  // 걸림 브래킷: L앵글 40 x 40 x 20, 세운 면이 앞 가로대 뒷면에 걸림 (앞면 d = 59, 고무 테이프 2 mm)
-  for (const x of [110, W - 110]) {
-    box(20, 3, 40, M.angle, x, -1.5, -59 - 20, g);
-    box(20, 40, 3, M.angle, x, -20, -59 - 1.5, g);
-  }
-  anchor(`${key}-pad`, 110, -20, -59, g);
+  // 고무발 Ø20 x 15
+  for (const [x, d] of FOOT_XD) cyl(10, FEET, M.rubber, x, -FEET / 2, -d, g);
+  anchor(`${key}-foot`, 40, -FEET / 2, -40, g);
 
   // 상판 + 사운드홀
   const shape = new THREE.Shape();
@@ -228,104 +207,126 @@ function cabinet(spec) {
   topGeo.rotateX(-Math.PI / 2);
   const topMat = new THREE.MeshStandardMaterial({ color: spec.topColor, roughness: 0.62 });
   mesh(topGeo, topMat, 0, H, 0, g);
-  // 사운드홀 안쪽 어둠 + 테두리 장식
+  // 사운드홀 안쪽 어둠
   const inner = new THREE.Mesh(new THREE.CircleGeometry(holeD / 2 + 8, 48), M.dark);
   inner.rotation.x = -Math.PI / 2;
-  inner.position.set(hole[0], H - Math.min(25, Hf - 5), -hole[1]);
+  inner.position.set(hole[0], H - Math.min(25, Hw - 5), -hole[1]);
   g.add(inner);
-  const ring = new THREE.Mesh(new THREE.RingGeometry(holeD / 2 + 2, holeD / 2 + 9, 64),
-    new THREE.MeshStandardMaterial({ color: 0x5a3b22, roughness: 0.5 }));
-  ring.rotation.x = -Math.PI / 2;
-  ring.position.set(hole[0], H + topT + 0.3, -hole[1]);
-  g.add(ring);
 
-  // 상판 고정 볼트 (프레임 윗면 홈 = 바깥 끝에서 27 mm, 64 mm 간격 24개)
+  // 상판 고정 볼트 M5 + 와셔 (테두리 각재 중심선 = 끝에서 22, 24개)
   const top = H + topT;
-  const nx = 8, nz = 6;
-  for (let i = 0; i < nx; i++) {
-    const x = 27 + (i * (W - 54)) / (nx - 1);
-    cyl(3.6, 2.5, M.bolt, x, top + 1.25, -27, g, 'y', 16);
-    cyl(3.6, 2.5, M.bolt, x, top + 1.25, -D + 27, g, 'y', 16);
-  }
-  for (let i = 1; i < nz - 1; i++) {
-    const z = -27 - (i * (D - 54)) / (nz - 1);
-    cyl(3.6, 2.5, M.bolt, 27, top + 1.25, z, g, 'y', 16);
-    cyl(3.6, 2.5, M.bolt, W - 27, top + 1.25, z, g, 'y', 16);
+  const holes = [];
+  for (const x of INS_X) holes.push([x, INS_D[0]], [x, INS_D[INS_D.length - 1]]);
+  for (const d of INS_D.slice(1, -1)) holes.push([INS_X[0], d], [INS_X[INS_X.length - 1], d]);
+  for (const [x, d] of holes) {
+    cyl(6, 1, M.cap, x, top + 0.5, -d, g, 'y', 20);
+    cyl(4, 3, M.bolt, x, top + 2, -d, g, 'y', 6);
   }
 
   motors.forEach(([cx, cd], i) => motorUnit(g, cx, cd, top, `${key}-m${i}`));
 
   anchor(`${key}-hole`, hole[0] + holeD / 2 * 0.7, top, -hole[1] + holeD / 2 * 0.7, g);
   anchor(`${key}-top`, W * 0.5, top, -D * 0.55, g);
-  anchor(`${key}-front`, W * 0.5, H * 0.5, 0, g);
-  anchor(`${key}-frame`, W, T + Hf * 0.5, -40, g);
+  anchor(`${key}-front`, W * 0.75, H * 0.5, 0, g);
   anchor(`${key}-side`, W, H * 0.5, -D * 0.5, g);
+  anchor(`${key}-rear`, W * 0.5, top, -D, g);
 
-  g.position.set(spec.x0, Y0, 0);
-  g.rotation.x = TILT;
   scene.add(g);
   return g;
 }
 
 // ---------------------------------------------------------------------
-// 거치대 (3030)
+// 울림통 놓기: 베이스는 책상 위에 평평하게, 멜로디는 쐐기 받침 위에 ≈ 20°
 // ---------------------------------------------------------------------
-const stand = new THREE.Group();
-scene.add(stand);
-const XL = -45, XM = CAB_W + GAP / 2, XR = 2 * CAB_W + GAP + 45;   // 기둥 x
-const XMIN = XL - P / 2, XMAX = XR + P / 2;
-const ZF = -45, ZR = -290;                                       // 앞/뒤 가로대 z
-const bottomAt = (z) => Y0 - z * Math.tan(TILT);                  // 울림통 바닥 높이
-const PAD = 15;               // 울림통 바닥 고무발 높이 (가로대 모서리와 간격 확보)
-const yFront = bottomAt(ZF) - PAD - P / 2;
-const yRear = bottomAt(ZR) - PAD - P / 2;
-const floorY = FEET + P / 2;
+const [bassSpec, melSpec] = CABINETS;
+const bass = cabinet(bassSpec);
+bass.position.set(bassSpec.x0, FEET, 0);
+const mel = cabinet(melSpec);
+mel.position.set(melSpec.x0, Y_EDGE, -U0);
+mel.rotation.x = TILT;
 
-for (const x of [XL, XM, XR]) {
-  profile(340, 'z', x, floorY, -150, stand);                       // 바닥 레일 (뒤 가로대에 맞닿음)
-  const fLen = yFront - P / 2 - (floorY + P / 2);
-  profile(fLen, 'y', x, floorY + P / 2 + fLen / 2, ZF, stand);     // 앞 기둥
-  const rLen = yRear - P / 2 - (floorY + P / 2);
-  profile(rLen, 'y', x, floorY + P / 2 + rLen / 2, ZR, stand);     // 뒤 기둥
-  for (const z of [5, -335]) cyl(10, FEET, M.rubber, x, FEET / 2, z, stand);
+// ---------------------------------------------------------------------
+// 쐐기 받침 (18 mm 합판): 쐐기 2개 + 앞 턱 + 뒤 연결대, 경사면에 고무 테이프
+// ---------------------------------------------------------------------
+const cradle = new THREE.Group();
+cradle.position.set(melSpec.x0, 0, 0);
+scene.add(cradle);
+const wShape = new THREE.Shape();
+wShape.moveTo(0, 0); wShape.lineTo(300, 0); wShape.lineTo(300, 130); wShape.lineTo(0, 20); wShape.lineTo(0, 0);
+for (const xc of [100, 400]) {
+  const geo = new THREE.ExtrudeGeometry(wShape, { depth: 18, bevelEnabled: false });
+  geo.rotateY(Math.PI / 2);                       // 모양 x(깊이) → -z, 두께 → +x
+  mesh(geo, M.ply18, xc - 9, 0, 0, cradle);
+  const tape = box(18, RUB, 300 / Math.cos(TILT), M.rubber, xc, 75 + RUB / 2 / Math.cos(TILT), -150, cradle);
+  tape.rotation.x = TILT;
 }
-profile(XMAX - XMIN, 'x', (XMIN + XMAX) / 2, yFront, ZF, stand);  // 앞 가로대
-profile(XMAX - XMIN, 'x', (XMIN + XMAX) / 2, yRear, ZR, stand);   // 뒤 가로대
-profile(XMAX - XMIN, 'x', (XMIN + XMAX) / 2, floorY, -335, stand); // 바닥 뒤 가로대
-
-anchor('stand', XL, yFront, ZF + P / 2, stand);
+box(318, 40, 18, M.ply18, 250, 20, 9, cradle);      // 앞 턱 (쐐기 앞면에 붙임)
+box(318, 40, 18, M.ply18, 250, 20, -309, cradle);   // 뒤 연결대
+box(318, 12, RUB, M.rubber, 250, 32, -RUB / 2, cradle);  // 앞 턱 뒷면 고무
+anchor('cradle', 400, 60, -120, cradle);
+anchor('lip', 250, 40, 18, cradle);
 
 // ---------------------------------------------------------------------
-// 전자부 선반 (울림통 아래, 바닥 레일 위)
+// 전자부 판 (12 mm 합판 360 x 240, 고무발 4개) — 울림통 뒤에 따로 둠
 // ---------------------------------------------------------------------
-const shelfY = floorY + P / 2;
-box(XMAX - XMIN - 40, 12, 180, M.shelf, (XMIN + XMAX) / 2, shelfY + 6, -168, stand);   // 12 mm 합판 1140 x 180
-const sTop = shelfY + 12;
-// 24V 5A 전원
-box(215, 50, 115, M.psu, 800, sTop + 25, -168, stand);
-for (let i = 0; i < 9; i++) box(150, 0.8, 4, M.header, 790, sTop + 50.5, -205 + i * 9, stand);
-box(30, 12, 115, M.header, 905, sTop + 8, -168, stand);
-anchor('psu', 800, sTop + 50, -150, stand);
-// Arduino Mega
-box(101, 2, 53, M.mega, 95, sTop + 9, -168, stand);
-box(90, 8, 3, M.header, 95, sTop + 14, -145, stand);
-box(90, 8, 3, M.header, 95, sTop + 14, -191, stand);
-box(16, 11, 12, M.psu, 47, sTop + 15, -150, stand);
-anchor('mega', 95, sTop + 18, -168, stand);
-// 드라이버 보드 (8개)
-box(240, 2, 95, M.pcb, 320, sTop + 9, -168, stand);
-for (let i = 0; i < 8; i++) {
-  const x = 230 + (i % 4) * 58, z = i < 4 ? -145 : -191;
-  box(15, 2, 20, M.drv, x, sTop + 14, z, stand);
-  for (let f = 0; f < 4; f++) box(1.6, 9, 13, M.sink, x - 5 + f * 3.4, sTop + 19.5, z, stand);
+const elec = new THREE.Group();
+elec.position.set(ELEC.x, FEET, ELEC.z);           // 로컬: x 오른쪽, 깊이 -z, 판 아랫면 y = 0
+scene.add(elec);
+box(ELEC.w, 12, ELEC.d, M.ply, ELEC.w / 2, 6, -ELEC.d / 2, elec);
+for (const [x, d] of [[30, 30], [330, 30], [30, 210], [330, 210]]) cyl(10, FEET, M.rubber, x, -FEET / 2, -d, elec);
+const eTop = 12;
+const at = (bx, bd, w, d) => [bx + w / 2, -(bd + d / 2)];
+// 24 V 5 A 전원 (판 앞쪽)
+{
+  const [x, z] = at(10, 10, 215, 115);
+  box(215, 50, 115, M.psu, x, eTop + 25, z, elec);
+  for (let i = 0; i < 9; i++) box(150, 0.8, 4, M.header, x - 10, eTop + 50.5, z - 36 + i * 9, elec);
+  box(30, 12, 115, M.header, x + 92, eTop + 8, z, elec);
+  anchor('psu', x, eTop + 50, z, elec);
 }
-anchor('drivers', 320, sTop + 24, -168, stand);
-// 냉각 팬
-rbox(60, 60, 15, 3, M.header, 470, sTop + 30, -168, stand).rotation.y = Math.PI / 2;
-cyl(26, 16, M.shelf, 470, sTop + 30, -168, stand, 'x');
+// Arduino Mega (M3 서포트 위)
+{
+  const [x, z] = at(240, 10, 101, 53);
+  box(101, 2, 53, M.mega, x, eTop + 9, z, elec);
+  box(90, 8, 3, M.header, x, eTop + 14, z + 23, elec);
+  box(90, 8, 3, M.header, x, eTop + 14, z - 23, elec);
+  box(16, 11, 12, M.psu, x - 48, eTop + 15, z + 10, elec);
+  anchor('mega', x, eTop + 18, z, elec);
+}
+// 드라이버 보드 (8개) + 냉각 팬
+{
+  const [x, z] = at(10, 135, 240, 95);
+  box(240, 2, 95, M.pcb, x, eTop + 9, z, elec);
+  for (let i = 0; i < 8; i++) {
+    const dx = x - 90 + (i % 4) * 58, dz = i < 4 ? z + 23 : z - 23;
+    box(15, 2, 20, M.drv, dx, eTop + 14, dz, elec);
+    for (let f = 0; f < 4; f++) box(1.6, 9, 13, M.sink, dx - 5 + f * 3.4, eTop + 19.5, dz, elec);
+  }
+  anchor('drivers', x, eTop + 24, z, elec);
+  const [fx, fz] = at(265, 145, 60, 60);
+  rbox(60, 60, 15, 3, M.header, fx, eTop + 30, fz, elec).rotation.y = Math.PI / 2;
+  cyl(26, 16, M.fan, fx, eTop + 30, fz, elec, 'x');
+}
 
-// 울림통
-CABINETS.forEach(cabinet);
+// ---------------------------------------------------------------------
+// 모터 선: 상판 위를 지나 뒤쪽으로 내려와 전자부 판으로 (펠트 케이블 클립으로 고정)
+// ---------------------------------------------------------------------
+scene.updateMatrixWorld(true);
+const wp = (name) => anchors[name].getWorldPosition(new THREE.Vector3());
+for (const [spec, grp] of [[bassSpec, bass], [melSpec, mel]]) {
+  spec.motors.forEach(([cx, cd], i) => {
+    const top = T + spec.Hw + spec.topT;
+    const L = (x, y, d) => grp.localToWorld(new THREE.Vector3(x, y, -d));
+    const pts = [wp(`${spec.key}-m${i}-plug`), L(cx, top + 55, cd + 40), L(cx, top + 6, cd + 75)];
+    if (cd + 75 < CAB_D - 50) pts.push(L(cx, top + 4, (cd + 75 + CAB_D) / 2));
+    pts.push(L(cx, top + 4, CAB_D - 8), L(cx, top - 25, CAB_D + 18));
+    const last = pts[pts.length - 1];
+    const drop = new THREE.Vector3(last.x, 6, last.z - 30);
+    const end = new THREE.Vector3(ELEC.x + 60 + ((spec.x0 + cx - 160) * 0.22), FEET + 20, ELEC.z - 2);
+    pts.push(drop, new THREE.Vector3((drop.x + end.x) / 2, 4, (drop.z + end.z) / 2), end);
+    mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 120, 2, 8, false), M.wire, 0, 0, 0, scene);
+  });
+}
 
 scene.updateMatrixWorld(true);
 
@@ -333,17 +334,18 @@ scene.updateMatrixWorld(true);
 // 라벨
 // ---------------------------------------------------------------------
 const LABELS = [
-  { a: 'bass-top', t: '베이스 울림통', s: '모터 4개 · 공명 ≈ 80 Hz · 상판 4 mm', v: { front: [-40, -230], top: [-60, -200] } },
-  { a: 'melody-top', t: '멜로디 울림통', s: '모터 4개 · 공명 ≈ 170 Hz · 상판 3 mm', v: { front: [-60, -270], top: [60, -200] } },
-  { a: 'bass-hole', t: '사운드홀 Ø65', s: '', v: { front: [60, -170], top: [150, -250] } },
-  { a: 'melody-hole', t: '사운드홀 Ø80', s: '', v: { front: [-40, 200], top: [-80, 200] } },
-  { a: 'bass-m0', t: 'NEMA17 + 3030 브리지 120 mm', s: '축은 상판과 평행 · 상판 안쪽에서 볼트 2개', v: { front: [-200, 60], detail: [-240, -110], top: [-40, 180] } },
-  { a: 'bass-frame', t: '3030 프레임 + 12 mm 합판', s: '판은 프레임 바깥에 볼트 고정', v: { front: [90, 190] } },
-  { a: 'stand', t: '3030 거치대 · 25° 경사', s: '', v: { front: [-110, 150], rear: [140, 90], side: [-120, 260] } },
-  { a: 'bass-pad', t: '고무발 + 걸림 브래킷', s: '울림통이 미끄러지지 않게', v: { front: [-150, 60], side: [230, 150] } },
-  { a: 'mega', t: 'Arduino Mega', s: '', v: { rear: [120, 90] } },
-  { a: 'drivers', t: '드라이버 ×8 + 냉각팬', s: 'A4988 / DRV8825, 풀스텝', v: { rear: [-40, 120] } },
-  { a: 'psu', t: '24 V 5 A 전원', s: '', v: { rear: [-150, -40] } },
+  { a: 'bass-top', t: '베이스 울림통', s: '모터 4개 · 벽 180 · ≈ 28 L · 공명 ≈ 80 Hz', v: { front: [-60, -230], top: [-60, -200] } },
+  { a: 'melody-top', t: '멜로디 울림통', s: '모터 4개 · 벽 50 · ≈ 7 L · 공명 ≈ 170 Hz', v: { front: [-150, -190], top: [60, -200] } },
+  { a: 'bass-hole', t: '사운드홀 Ø70', s: '', v: { top: [150, -250] } },
+  { a: 'melody-hole', t: '사운드홀 Ø80', s: '', v: { front: [-80, -150], top: [-80, 200] } },
+  { a: 'bass-m0', t: 'NEMA17 + 나무 브리지 30 × 30 × 120', s: '축은 상판과 평행 · 상판 안쪽에서 나사 2개', v: { front: [-220, 40], detail: [-240, -110], top: [-40, 180] } },
+  { a: 'bass-front', t: '12 mm 합판 상자', s: '본드 + 나사 · 상판은 M5 볼트로 떼었다 붙임', v: { front: [60, 170] } },
+  { a: 'cradle', t: '쐐기 받침 (18 mm 합판) · 20°', s: '울림통은 얹기만 함 · 경사면에 고무 테이프', v: { front: [160, 150], side: [160, 150], rear: [200, -250] } },
+  { a: 'bass-foot', t: '고무발 Ø20 × 15', s: '', v: { front: [-120, 70] } },
+  { a: 'lip', t: 'K2 앞 턱', s: '울림통이 미끄러지면 여기에 기댐', v: { side: [-40, 120] } },
+  { a: 'mega', t: 'Arduino Mega', s: '', v: { rear: [-120, 90] } },
+  { a: 'drivers', t: '드라이버 ×8 + 냉각팬', s: 'A4988 / DRV8825, 풀스텝', v: { rear: [180, 70] } },
+  { a: 'psu', t: '24 V 5 A 전원', s: '전자부 판은 울림통과 따로', v: { rear: [230, -80], side: [60, -160] } },
 ];
 const svg = document.getElementById('labels');
 const NS = 'http://www.w3.org/2000/svg';
@@ -365,11 +367,11 @@ const labelEls = LABELS.map((L) => {
 // 시점
 // ---------------------------------------------------------------------
 const VIEWS = {
-  front: { pos: [-640, 640, 1500], target: [560, 200, -170], fov: 30 },
-  rear: { pos: [1750, 700, -1450], target: [520, 90, -170], fov: 24 },
-  detail: { pos: [-60, 560, 300], target: [150, 300, -100], fov: 30 },
-  top: { pos: [560, 1840, 560], target: [560, 300, -150], fov: 34 },
-  side: { pos: [-2600, 250, -150], target: [0, 250, -150], fov: 13 },
+  front: { pos: [-520, 1150, 1450], target: [540, 80, -260], fov: 30 },
+  rear: { pos: [1700, 900, -1700], target: [530, 60, -330], fov: 26 },
+  detail: { pos: [-60, 520, 320], target: [150, 270, -100], fov: 30 },
+  top: { pos: [540, 2100, 300], target: [540, 100, -300], fov: 34 },
+  side: { pos: [3600, 260, -330], target: [560, 140, -330], fov: 14 },
 };
 let currentView = params.get('view') || 'front';
 function setView(name) {
