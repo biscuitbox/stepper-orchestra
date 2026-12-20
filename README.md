@@ -24,6 +24,8 @@
 - **화면 건반·PC 키보드·MIDI 키보드**로 실시간 연주, 세기에 따라 모터 1~2개
 - **컴퓨터 스피커로 미리듣기**: 장치 없이도 소리를 들어 볼 수 있음
 
+깃허브 페이지 설정(Settings → Pages)은 Branch `main` 에 폴더를 `/docs` 나 `/ (root)` 중 아무거나 골라도 열립니다. 루트로 하면 주소가 `…/docs/app/` 로 바뀝니다.
+
 웹 앱 소스는 `docs/app/` 에 있고, 빌드 없이 그대로 동작합니다. 직접 띄우려면 `docs` 폴더에서 `python3 -m http.server` 후 `http://localhost:8000/app/` (USB 연결은 https나 localhost에서만 됨).
 
 ## 동작 원리
