@@ -5,8 +5,8 @@
 //   숫자 : MIDI 노트 번호 (새로 타건)
 //   HO   : 앞 음 유지 (hold)
 //   RE   : 쉼표 (rest)
-//  열 0 = 멜로디, 열 1 = 알토, 열 2 = 베이스
-//  모터가 4개 이상이면 모터 3은 멜로디를 한 옥타브 아래로 겹쳐서 연주 (음량 보강)
+//  열 0 = 멜로디, 열 1 = 알토, 열 2 = 베이스  (각각 MIDI 채널 1, 2, 3으로 연주)
+//  벨로시티는 DEMO_VELOCITY 참고: 멜로디·베이스는 세게(모터 2개), 알토는 약하게(모터 1개)
 // =====================================================================
 #pragma once
 #include <avr/pgmspace.h>
@@ -15,6 +15,7 @@
 #define RE 0
 
 #define DEMO_VOICES 3
+static const uint8_t DEMO_VELOCITY[DEMO_VOICES] = {127, 50, 127};
 
 static const uint8_t DEMO_SCORE[][DEMO_VOICES] PROGMEM = {
   // ---- 1마디: E E F G  (C) ----

@@ -6,13 +6,17 @@
 //        (A4 = 440Hz 이면 초당 440스텝)
 //
 //  구조:
-//   - Timer1 인터럽트(기본 40kHz)에서 모터별 32비트 위상 누산기(DDS)를 돌려
+//   - Timer1 인터럽트에서 모터별 32비트 위상 누산기(DDS)를 돌려
 //     오버플로마다 STEP 핀을 토글 → 평균 주파수가 정확하고 음정 오차가 거의 없음
 //   - USB 시리얼로 들어오는 표준 MIDI 바이트(Note On/Off, Pitch Bend, CC)를 해석
-//   - 폴리포니 보이스 할당(빈 모터 자동 배정, 부족하면 가장 오래된 음을 뺏음)
+//   - 보이스 할당
+//       · 유니즌: 벨로시티가 크면 같은 음을 모터 여러 개로 연주 (음량 ↑)
+//         겹친 모터들은 STEP 타이밍을 맞춰서 진동이 서로 보강되도록 함
+//       · 모터가 모자라면 겹친 모터부터 풀어서 새 음에 배정 (동시 발음 수 유지)
+//       · 울림통 나누기: 낮은 음은 베이스 통, 높은 음은 멜로디 통 모터 우선 (Mega)
 //   - 입력이 없으면 내장 데모곡 재생
 //
-//  대상: Arduino Uno/Nano/Mega (AVR). 설정은 config.h 참고.
+//  대상: Arduino Uno/Nano (모터 4개), Mega 2560 (모터 8개). 설정은 config.h 참고.
 // =====================================================================
 #include <Arduino.h>
 #include <util/atomic.h>
@@ -23,13 +27,17 @@
 #if (NOTE_MAX - NOTE_MIN) < 11
 #error "NOTE_MAX - NOTE_MIN 은 11 이상이어야 합니다 (옥타브 접기)"
 #endif
+#if UNISON_MAX < 1 || UNISON_MAX > NUM_MOTORS
+#error "UNISON_MAX 는 1 이상, NUM_MOTORS 이하여야 합니다"
+#endif
 
 // ---------------------------------------------------------------------
 // ISR 공유 데이터
 // ---------------------------------------------------------------------
 static volatile uint32_t gInc[NUM_MOTORS];     // 틱당 위상 증가량 (0 = 정지)
-static uint32_t gPhase[NUM_MOTORS];            // ISR 전용
-static volatile uint8_t *gStepPinReg[NUM_MOTORS];
+static volatile uint32_t gPhase[NUM_MOTORS];
+static volatile uint8_t *gStepPinReg[NUM_MOTORS];   // PINx (쓰면 토글)
+static volatile uint8_t *gStepOutReg[NUM_MOTORS];   // PORTx (현재 출력 읽기)
 static uint8_t gStepMask[NUM_MOTORS];
 #if REVERSE_EVERY_STEPS > 0
 static volatile uint8_t *gDirPinReg[NUM_MOTORS];
@@ -69,14 +77,14 @@ static void setupTimer1() {
 }
 
 // ---------------------------------------------------------------------
-// 모터 제어
+// 모터 제어 (저수준)
 // ---------------------------------------------------------------------
 static uint32_t gLastSoundMs = 0;
 static bool gDriversOn = false;
 
 static void driversEnable(bool on) {
-#if ENABLE_PIN >= 0
   if (on == gDriversOn) return;
+#if ENABLE_PIN >= 0
   digitalWrite(ENABLE_PIN, on ? LOW : HIGH);
 #endif
   gDriversOn = on;
@@ -90,9 +98,22 @@ static uint32_t freqToInc(float hz) {
   return (uint32_t)(ratio * 4294967296.0f);
 }
 
-static void motorPlayHz(uint8_t m, float hz) {
-  const uint32_t inc = freqToInc(hz);
+// partner 가 0 이상이면 그 모터와 위상·STEP 핀 상태를 맞춰서 시작 (유니즌 동기화)
+static void motorStart(uint8_t m, uint32_t inc, int8_t partner) {
   driversEnable(true);
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    if (partner >= 0 && gInc[partner]) {
+      gPhase[m] = gPhase[partner];
+      const bool ph = (*gStepOutReg[partner] & gStepMask[partner]) != 0;
+      const bool mh = (*gStepOutReg[m] & gStepMask[m]) != 0;
+      if (ph != mh) *gStepPinReg[m] = gStepMask[m];
+    }
+    gInc[m] = inc;
+  }
+  gLastSoundMs = millis();
+}
+
+static void motorSetInc(uint8_t m, uint32_t inc) {
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { gInc[m] = inc; }
   gLastSoundMs = millis();
 }
@@ -121,90 +142,268 @@ static float noteToHz(uint8_t note, int16_t bend) {
 
 // ---------------------------------------------------------------------
 // 보이스 할당
+//  "음(슬롯)" 하나가 모터를 1 ~ UNISON_MAX 개 가진다.
+//  동시에 울릴 수 있는 음은 최대 NUM_MOTORS 개 (각각 모터 1개씩).
 // ---------------------------------------------------------------------
-#define DEMO_CH 0xFF
-
-struct Voice {
-  uint8_t note;
-  uint8_t channel;
-  bool active;
-  uint32_t stamp;     // 마지막으로 상태가 바뀐 순서 (작을수록 오래됨)
+struct MotorState {
+  int8_t slot;        // 연결된 음 슬롯 (-1 = 쉬는 중)
+  uint32_t stamp;     // 마지막으로 상태가 바뀐 순서
 };
-static Voice gVoices[NUM_MOTORS];
+struct NoteSlot {
+  bool active;
+  uint8_t ch, note, want, group;
+  uint32_t stamp;     // 음이 시작된 순서 (작을수록 오래됨)
+};
+static MotorState gMotor[NUM_MOTORS];
+static NoteSlot gSlot[NUM_MOTORS];
 static uint32_t gStamp = 0;
 
-static int8_t allocateVoice(uint8_t ch, uint8_t note) {
-#if ALLOC_MODE == ALLOC_CHANNEL
-  (void)note;
-  return (ch < NUM_MOTORS) ? (int8_t)ch : -1;
-#else
+static uint8_t slotMotorCount(int8_t s) {
+  uint8_t n = 0;
+  for (uint8_t m = 0; m < NUM_MOTORS; m++) n += (gMotor[m].slot == s);
+  return n;
+}
+
+static int8_t partnerOf(int8_t s, int8_t except) {
+  for (uint8_t m = 0; m < NUM_MOTORS; m++)
+    if (gMotor[m].slot == s && (int8_t)m != except) return m;
+  return -1;
+}
+
+// 쉬는 모터 중 가장 오래 쉰 것. anyGroup=false 면 해당 울림통만
+static int8_t findFreeMotor(uint8_t group, bool anyGroup) {
   int8_t best = -1;
-  // 1) 같은 채널·같은 음이 이미 울리는 중이면 재사용 (재타건)
-  for (uint8_t i = 0; i < NUM_MOTORS; i++)
-    if (gVoices[i].active && gVoices[i].channel == ch && gVoices[i].note == note) return i;
-  // 2) 쉬고 있는 모터 중 가장 오래 쉰 것
-  for (uint8_t i = 0; i < NUM_MOTORS; i++)
-    if (!gVoices[i].active && (best < 0 || gVoices[i].stamp < gVoices[best].stamp)) best = i;
-  if (best >= 0) return best;
-  // 3) 모두 사용 중이면 가장 오래된 음을 뺏음
-  for (uint8_t i = 0; i < NUM_MOTORS; i++)
-    if (best < 0 || gVoices[i].stamp < gVoices[best].stamp) best = i;
+  for (uint8_t m = 0; m < NUM_MOTORS; m++) {
+    if (gMotor[m].slot >= 0) continue;
+    if (!anyGroup && MOTOR_GROUP[m] != group) continue;
+    if (best < 0 || gMotor[m].stamp < gMotor[best].stamp) best = m;
+  }
   return best;
-#endif
 }
 
-static void voiceOn(uint8_t m, uint8_t ch, uint8_t note) {
-  gVoices[m].note = note;
-  gVoices[m].channel = ch;
-  gVoices[m].active = true;
-  gVoices[m].stamp = ++gStamp;
-  motorPlayHz(m, noteToHz(note, ch < 16 ? gBend[ch] : 0));
+static void attachMotor(uint8_t m, int8_t s) {
+  const int8_t partner = partnerOf(s, m);
+  gMotor[m].slot = s;
+  gMotor[m].stamp = ++gStamp;
+  motorStart(m, freqToInc(noteToHz(gSlot[s].note, gBend[gSlot[s].ch])), partner);
 }
 
-static void voiceOff(uint8_t m) {
-  gVoices[m].active = false;
-  gVoices[m].stamp = ++gStamp;
+static void detachMotor(uint8_t m) {
+  gMotor[m].slot = -1;
+  gMotor[m].stamp = ++gStamp;
   motorStop(m);
 }
 
-static void allNotesOff() {
-  for (uint8_t i = 0; i < NUM_MOTORS; i++) voiceOff(i);
+// 모터를 2개 이상 가진 음 중 가장 오래된 음에서 모터 하나를 떼어 냄
+static int8_t stealUnison(uint8_t group, bool anyGroup) {
+  int8_t bestM = -1;
+  uint32_t bestStamp = 0xFFFFFFFFUL;
+  for (uint8_t m = 0; m < NUM_MOTORS; m++) {
+    const int8_t s = gMotor[m].slot;
+    if (s < 0) continue;
+    if (!anyGroup && MOTOR_GROUP[m] != group) continue;
+    if (slotMotorCount(s) < 2) continue;
+    if (gSlot[s].stamp < bestStamp) { bestStamp = gSlot[s].stamp; bestM = m; }
+  }
+  if (bestM >= 0) detachMotor(bestM);
+  return bestM;
 }
 
-static void noteOn(uint8_t ch, uint8_t note) {
-  const int8_t m = allocateVoice(ch, note);
-  if (m >= 0) voiceOn((uint8_t)m, ch, note);
+static void releaseSlot(int8_t s) {
+  for (uint8_t m = 0; m < NUM_MOTORS; m++)
+    if (gMotor[m].slot == s) detachMotor(m);
+  gSlot[s].active = false;
+}
+
+static int8_t oldestSlot(int8_t except) {
+  int8_t best = -1;
+  for (uint8_t s = 0; s < NUM_MOTORS; s++) {
+    if (!gSlot[s].active || (int8_t)s == except) continue;
+    if (best < 0 || gSlot[s].stamp < gSlot[best].stamp) best = s;
+  }
+  return best;
+}
+
+// 쉬는 모터가 있으면 원하는 수(want)까지 겹쳐서 붙임. 다른 음을 뺏지는 않음
+static void fillUnison(int8_t s) {
+  while (slotMotorCount(s) < gSlot[s].want) {
+    int8_t m = findFreeMotor(gSlot[s].group, false);
+    if (m < 0) m = findFreeMotor(gSlot[s].group, true);
+    if (m < 0) break;
+    attachMotor(m, s);
+  }
+}
+
+// 원하는 수보다 많으면 최근에 붙은 모터부터 뗌
+static void trimUnison(int8_t s) {
+  while (slotMotorCount(s) > gSlot[s].want) {
+    int8_t newest = -1;
+    for (uint8_t m = 0; m < NUM_MOTORS; m++)
+      if (gMotor[m].slot == s && (newest < 0 || gMotor[m].stamp > gMotor[newest].stamp)) newest = m;
+    detachMotor(newest);
+  }
+}
+
+// 다른 울림통 모터를 빌려 쓰던 음을 제 울림통으로 옮김.
+// 옮길 자리: 제 울림통의 빈 모터, 없으면 다른 음이 "겹침용으로 빌려 간" 모터를 돌려받음.
+// (새 모터를 기존 모터와 위상을 맞춰 먼저 시작한 뒤 기존 모터를 끄므로 소리가 끊기지 않음)
+#if USE_SPLIT
+static int8_t borrowedExtra(uint8_t group, int8_t except) {
+  for (uint8_t k = 0; k < NUM_MOTORS; k++) {
+    const int8_t t = gMotor[k].slot;
+    if (t < 0 || t == except || MOTOR_GROUP[k] != group) continue;
+    if (gSlot[t].group != group && slotMotorCount(t) >= 2) return k;
+  }
+  return -1;
+}
+#endif
+
+static void rehome() {
+#if USE_SPLIT
+  for (uint8_t m = 0; m < NUM_MOTORS; m++) {
+    const int8_t s = gMotor[m].slot;
+    if (s < 0 || MOTOR_GROUP[m] == gSlot[s].group) continue;
+    int8_t to = findFreeMotor(gSlot[s].group, false);
+    if (to < 0) {
+      to = borrowedExtra(gSlot[s].group, s);
+      if (to < 0) continue;
+      detachMotor(to);
+    }
+    attachMotor(to, s);
+    detachMotor(m);
+  }
+#endif
+}
+
+// 음이 끝나서 모터가 비면, 모터가 모자랐던 음들에 다시 나눠 줌 (최근 음부터)
+static void redistribute() {
+  rehome();
+  bool used[NUM_MOTORS] = {false};
+  for (;;) {
+    int8_t pick = -1;
+    for (uint8_t s = 0; s < NUM_MOTORS; s++) {
+      if (!gSlot[s].active || used[s]) continue;
+      if (pick < 0 || gSlot[s].stamp > gSlot[pick].stamp) pick = s;
+    }
+    if (pick < 0) return;
+    used[pick] = true;
+    fillUnison(pick);
+  }
+}
+
+static uint8_t groupFor(uint8_t ch, uint8_t note) {
+#if USE_SPLIT
+  if (BASS_CHANNEL_MASK & (1u << ch)) return GROUP_BASS;
+  return note < SPLIT_NOTE ? GROUP_BASS : GROUP_MELODY;
+#else
+  (void)ch; (void)note;
+  return GROUP_MELODY;
+#endif
+}
+
+static uint8_t wantFor(uint8_t velocity) {
+#if VELOCITY_UNISON
+  uint8_t w = 1 + (uint8_t)(((uint16_t)velocity * UNISON_MAX) / 128);
+  return w > UNISON_MAX ? UNISON_MAX : w;
+#else
+  (void)velocity;
+  return UNISON_MAX;
+#endif
+}
+
+static void noteOn(uint8_t ch, uint8_t note, uint8_t velocity) {
+  // 같은 채널·같은 음이 이미 울리는 중이면 세기만 다시 반영
+  for (uint8_t s = 0; s < NUM_MOTORS; s++) {
+    if (gSlot[s].active && gSlot[s].ch == ch && gSlot[s].note == note) {
+      gSlot[s].want = wantFor(velocity);
+      gSlot[s].stamp = ++gStamp;
+      trimUnison(s);
+      redistribute();          // 줄어든 경우 남는 모터를 다른 음에
+      return;
+    }
+  }
+
+  // 빈 슬롯 (없으면 가장 오래된 음을 끝냄)
+  int8_t s = -1;
+  for (uint8_t i = 0; i < NUM_MOTORS; i++)
+    if (!gSlot[i].active) { s = i; break; }
+  if (s < 0) { s = oldestSlot(-1); releaseSlot(s); }
+
+  const uint8_t g = groupFor(ch, note);
+  gSlot[s].active = true;
+  gSlot[s].ch = ch;
+  gSlot[s].note = note;
+  gSlot[s].want = wantFor(velocity);
+  gSlot[s].group = g;
+  gSlot[s].stamp = ++gStamp;
+
+  // 첫 모터: 같은 통의 빈 모터 → 같은 통의 겹친 모터 → 다른 통의 빈 모터
+  //          → 다른 통의 겹친 모터 → 가장 오래된 음을 뺏음
+  int8_t m = findFreeMotor(g, false);
+  if (m < 0) m = stealUnison(g, false);
+  if (m < 0) m = findFreeMotor(g, true);
+  if (m < 0) m = stealUnison(g, true);
+  if (m < 0) {
+    const int8_t o = oldestSlot(s);
+    if (o >= 0) {
+      releaseSlot(o);
+      m = findFreeMotor(g, false);
+      if (m < 0) m = findFreeMotor(g, true);
+    }
+  }
+  if (m < 0) { gSlot[s].active = false; return; }
+  attachMotor(m, s);
+  redistribute();              // 새 음부터 겹침을 채우고, 뺏긴 음에서 남은 모터도 다시 나눔
 }
 
 static void noteOff(uint8_t ch, uint8_t note) {
-  for (uint8_t i = 0; i < NUM_MOTORS; i++)
-    if (gVoices[i].active && gVoices[i].channel == ch && gVoices[i].note == note) voiceOff(i);
+  bool changed = false;
+  for (uint8_t s = 0; s < NUM_MOTORS; s++) {
+    if (gSlot[s].active && gSlot[s].ch == ch && gSlot[s].note == note) {
+      releaseSlot(s);
+      changed = true;
+    }
+  }
+  if (changed) redistribute();
+}
+
+static void channelNotesOff(uint8_t ch) {
+  for (uint8_t s = 0; s < NUM_MOTORS; s++)
+    if (gSlot[s].active && gSlot[s].ch == ch) releaseSlot(s);
+  redistribute();
+}
+
+static void allNotesOff() {
+  for (uint8_t s = 0; s < NUM_MOTORS; s++)
+    if (gSlot[s].active) releaseSlot(s);
 }
 
 static void pitchBend(uint8_t ch, int16_t value) {
   gBend[ch] = value;
-  for (uint8_t i = 0; i < NUM_MOTORS; i++)
-    if (gVoices[i].active && gVoices[i].channel == ch)
-      motorPlayHz(i, noteToHz(gVoices[i].note, value));
+  for (uint8_t m = 0; m < NUM_MOTORS; m++) {
+    const int8_t s = gMotor[m].slot;
+    if (s >= 0 && gSlot[s].ch == ch)
+      motorSetInc(m, freqToInc(noteToHz(gSlot[s].note, value)));
+  }
 }
 
 // ---------------------------------------------------------------------
-// 데모 곡 재생기
+// 데모 곡 재생기 (성부 v → MIDI 채널 v)
 // ---------------------------------------------------------------------
 static bool gDemoActive = false;
 static uint16_t gDemoRow = 0;
 static uint32_t gDemoRowStart = 0;
 static bool gDemoGapDone = false;
+static uint8_t gDemoNote[DEMO_VOICES];
 
 static uint8_t demoCell(uint16_t row, uint8_t v) {
   if (row >= DEMO_ROWS) return RE;
   return pgm_read_byte(&DEMO_SCORE[row][v]);
 }
 
-static void demoSetVoice(uint8_t m, uint8_t cell) {
-  if (m >= NUM_MOTORS || cell == HO) return;
-  if (cell == RE) voiceOff(m);
-  else voiceOn(m, DEMO_CH, cell);
+static void demoVoiceOff(uint8_t v) {
+  if (gDemoNote[v]) noteOff(v, gDemoNote[v]);
+  gDemoNote[v] = 0;
 }
 
 static void demoStartRow(uint16_t row) {
@@ -213,15 +412,18 @@ static void demoStartRow(uint16_t row) {
   gDemoGapDone = false;
   for (uint8_t v = 0; v < DEMO_VOICES; v++) {
     const uint8_t cell = demoCell(row, v);
-    demoSetVoice(v, cell);
-    // 모터 4번은 멜로디를 한 옥타브 아래로 겹침
-    if (v == 0 && NUM_MOTORS > DEMO_VOICES && cell != HO)
-      demoSetVoice(DEMO_VOICES, cell == RE ? RE : (uint8_t)(cell - 12));
+    if (cell == HO) continue;
+    demoVoiceOff(v);
+    if (cell != RE) {
+      noteOn(v, cell, DEMO_VELOCITY[v]);
+      gDemoNote[v] = cell;
+    }
   }
 }
 
 static void demoStart() {
   allNotesOff();
+  for (uint8_t v = 0; v < DEMO_VOICES; v++) gDemoNote[v] = 0;
   gDemoActive = true;
   demoStartRow(0);
 }
@@ -241,11 +443,8 @@ static void demoUpdate() {
   } else if (!gDemoGapDone && elapsed >= DEMO_ROW_MS - DEMO_GAP_MS) {
     // 다음 줄에서 새로 타건하는 성부는 잠깐 끊어서 음이 구분되게 함
     gDemoGapDone = true;
-    for (uint8_t v = 0; v < DEMO_VOICES; v++) {
-      if (demoCell(gDemoRow + 1, v) == HO) continue;
-      if (v < NUM_MOTORS) voiceOff(v);
-      if (v == 0 && NUM_MOTORS > DEMO_VOICES) voiceOff(DEMO_VOICES);
-    }
+    for (uint8_t v = 0; v < DEMO_VOICES; v++)
+      if (demoCell(gDemoRow + 1, v) != HO) demoVoiceOff(v);
   }
 }
 
@@ -260,18 +459,14 @@ static void handleMessage(uint8_t type, uint8_t ch, uint8_t d0, uint8_t d1) {
   switch (type) {
     case 0x90:
       if (d1 == 0) noteOff(ch, d0);
-      else noteOn(ch, d0);
+      else noteOn(ch, d0, d1);
       break;
     case 0x80:
       noteOff(ch, d0);
       break;
     case 0xB0:
-      if (d0 == 120 || d0 == 123) {   // All Sound Off / All Notes Off
-        for (uint8_t i = 0; i < NUM_MOTORS; i++)
-          if (gVoices[i].active && gVoices[i].channel == ch) voiceOff(i);
-      } else if (d0 == 121) {         // Reset All Controllers
-        pitchBend(ch, 0);
-      }
+      if (d0 == 120 || d0 == 123) channelNotesOff(ch);   // All Sound/Notes Off
+      else if (d0 == 121) pitchBend(ch, 0);               // Reset All Controllers
       break;
     case 0xE0:
       pitchBend(ch, (int16_t)(((uint16_t)d1 << 7) | d0) - 8192);
@@ -310,14 +505,17 @@ void setup() {
     digitalWrite(STEP_PINS[i], LOW);
     digitalWrite(DIR_PINS[i], LOW);
     gStepPinReg[i] = portInputRegister(digitalPinToPort(STEP_PINS[i]));
+    gStepOutReg[i] = portOutputRegister(digitalPinToPort(STEP_PINS[i]));
     gStepMask[i] = digitalPinToBitMask(STEP_PINS[i]);
 #if REVERSE_EVERY_STEPS > 0
     gDirPinReg[i] = portInputRegister(digitalPinToPort(DIR_PINS[i]));
     gDirMask[i] = digitalPinToBitMask(DIR_PINS[i]);
 #endif
     gInc[i] = 0;
-    gVoices[i].active = false;
-    gVoices[i].stamp = 0;
+    gPhase[i] = 0;
+    gMotor[i].slot = -1;
+    gMotor[i].stamp = 0;
+    gSlot[i].active = false;
   }
 #if ENABLE_PIN >= 0
   pinMode(ENABLE_PIN, OUTPUT);
@@ -342,7 +540,7 @@ void loop() {
   // 한동안 소리가 없으면 드라이버를 꺼서 발열·고주파 잡음 줄이기
   if (gDriversOn && millis() - gLastSoundMs > IDLE_DISABLE_MS) {
     bool anyActive = false;
-    for (uint8_t i = 0; i < NUM_MOTORS; i++) anyActive |= gVoices[i].active;
+    for (uint8_t i = 0; i < NUM_MOTORS; i++) anyActive |= (gMotor[i].slot >= 0);
     if (!anyActive) driversEnable(false);
   }
 }

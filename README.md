@@ -2,9 +2,14 @@
 
 스테퍼모터 여러 개의 **진동**으로 음악을 연주하고, 울림통 구조로 소리를 **최대한 크게** 키우는 장치입니다.
 
-- 펌웨어: Arduino Uno + CNC Shield V3 + 드라이버 4개 → 모터 4개 동시 연주 (최대 4화음)
+- 펌웨어: **Arduino Mega + 모터 8개(울림통 2개)** 또는 Arduino Uno + CNC Shield V3 + 모터 4개. 보드를 자동으로 구분
+- 음량: 건반 세기(벨로시티)가 크면 같은 음을 모터 2개가 같이 연주. 모터가 모자라면 겹친 모터부터 양보해서 음이 빠지지 않음
 - 입력: PC에서 MIDI 파일 재생, MIDI 키보드 실시간 연주, 또는 전원만 넣으면 내장 데모곡(「환희의 송가」)
 - 증폭: 울림판 + 헬름홀츠 울림통 + (선택) 혼 / 피에조 픽업
+
+![시제품 3D 그림](docs/prototype/images/front.png)
+
+시제품 3D 모델: [정면](docs/prototype/images/front.png) · [위](docs/prototype/images/top.png) · [모터 확대](docs/prototype/images/detail.png) · [뒤(전자부)](docs/prototype/images/rear.png) · 돌려 보기: `docs/prototype/prototype.html` 을 내려받아 브라우저로 열기
 
 ## 동작 원리
 
@@ -15,7 +20,7 @@
  MIDI 노트 69 (A4) → 440 Hz → 초당 440 스텝 → 모터 몸체가 440 Hz로 진동 → "라~"
 ```
 
-펌웨어는 40 kHz 타이머 인터럽트 안에서 모터마다 32비트 위상 누산기(DDS)를 돌려 STEP 핀을 토글합니다.
+펌웨어는 타이머 인터럽트(Uno 40 kHz, Mega 25 kHz) 안에서 모터마다 32비트 위상 누산기(DDS)를 돌려 STEP 핀을 토글합니다.
 그래서 높은 음에서도 평균 음정이 정확하고, 피치벤드(글리산도)도 매끄럽게 됩니다.
 
 ## 폴더 구조
@@ -23,14 +28,16 @@
 ```
 firmware/stepper_orchestra/   아두이노 스케치 (Arduino IDE로 열기)
   ├─ stepper_orchestra.ino     메인: 타이머 ISR, MIDI 파서, 보이스 할당, 데모 재생
-  ├─ config.h                  핀·모터 수·음역·할당 방식 설정
+  ├─ config.h                  보드별 핀·모터 수, 울림통 나누기, 유니즌, 음역 설정
   └─ demo_song.h               내장 데모곡 (트래커 형식)
 tools/
   ├─ play_midi.py              PC → 아두이노 MIDI 전송 (파일 / 실시간 키보드)
   └─ acoustic_calc.py          울림통·사운드홀·혼 치수 계산기
 docs/
   ├─ hardware.md               부품 목록, 배선, 드라이버 전류 설정, 안전
-  └─ acoustic-design.md        ★ 소리 증폭 구조 설계 (울림판/울림통/혼/픽업)
+  ├─ acoustic-design.md        ★ 소리 증폭 구조 설계 (울림판/울림통/혼/픽업)
+  └─ prototype/                시제품 3D 모델 (scene.js 소스, prototype.html, 렌더링 그림)
+test/host/                     PC에서 돌리는 보이스 할당 테스트
 ```
 
 ## 빠른 시작
@@ -100,13 +107,36 @@ python tools/play_midi.py song.mid --port COM5
 
 | 항목 | 기본값 | 설명 |
 |---|---|---|
-| `NUM_MOTORS` | 4 | 모터 수 |
-| `ALLOC_MODE` | `ALLOC_POLY` | 자동 배정. `ALLOC_CHANNEL`이면 MIDI 채널 n → 모터 n |
+| `NUM_MOTORS` | Mega 8 / Uno 4 | 보드에 따라 자동 |
+| `UNISON_MAX` | 2 | 한 음에 쓸 수 있는 최대 모터 수 |
+| `VELOCITY_UNISON` | 1 | 1: 벨로시티로 모터 수 결정 (1~63 → 1개, 64~127 → 2개). 0: 항상 최대 |
+| `USE_SPLIT` | Mega 1 / Uno 0 | 음높이로 울림통 나누기 (모터 0~3 멜로디 통, 4~7 베이스 통) |
+| `SPLIT_NOTE` | 55 (G3) | 이 음보다 낮으면 베이스 통 |
+| `BASS_CHANNEL_MASK` | 0 | 음높이와 상관없이 베이스 통으로 보낼 MIDI 채널 |
 | `NOTE_MIN` / `NOTE_MAX` | 36 / 84 | 이 범위를 벗어난 음은 옥타브를 접어서 연주 |
-| `TICK_HZ` | 40000 | 인터럽트 주파수 |
+| `TICK_HZ` | Mega 25000 / Uno 40000 | 인터럽트 주파수 |
 | `REVERSE_EVERY_STEPS` | 0 | 0이면 계속 회전. 이동 범위가 제한된 장치는 왕복 스텝 수 지정 |
 | `IDLE_DISABLE_MS` | 1500 | 무음이 지속되면 드라이버를 꺼서 발열 감소 |
 | `DEMO_ON_BOOT` | 1 | 부팅 시 데모곡 재생 |
+
+### 모터 배정 규칙
+1. 새 음은 제 울림통(낮은 음은 베이스, 높은 음은 멜로디)의 쉬는 모터를 먼저 씀
+2. 쉬는 모터가 없으면 **같은 음을 2개로 겹쳐 내던 음에서 1개를 양보받음** → 동시 발음 수가 줄지 않음
+3. 그래도 없으면 다른 통 모터를 빌리고, 마지막으로 가장 오래된 음을 끔
+4. 음이 끝나 모터가 비면, 빌려 쓰던 음은 제 통으로 돌아가고 모자랐던 음은 다시 2개로 겹침
+5. 같은 음을 내는 모터끼리는 STEP 타이밍을 맞춰서 진동이 서로 보강되게 함
+
+## 테스트
+
+모터 배정 로직은 PC에서 시뮬레이션으로 확인할 수 있습니다 (무작위 노트 20만 개 포함).
+
+```bash
+cd test/host && g++ -std=c++17 -I stubs alloc_test.cpp -o test_uno && ./test_uno
+```
+
+```bash
+cd test/host && g++ -std=c++17 -I stubs -D__AVR_ATmega2560__ alloc_test.cpp -o test_mega && ./test_mega
+```
 
 ## 문제 해결
 
