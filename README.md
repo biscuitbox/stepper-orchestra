@@ -11,6 +11,21 @@
 
 시제품 3D 모델: [정면](docs/prototype/images/front.png) · [위](docs/prototype/images/top.png) · [모터 확대](docs/prototype/images/detail.png) · [뒤(전자부)](docs/prototype/images/rear.png) · 돌려 보기: `docs/prototype/prototype.html` 을 내려받아 브라우저로 열기
 
+## 웹 연주기 🎹
+
+**https://biscuitbox.github.io/stepper-orchestra/** — 설치 없이 브라우저에서 연주하고, 모터마다 무슨 음을 내는지 실시간으로 봅니다.
+
+![웹 연주기](docs/app/screenshot.png)
+
+- **USB로 장치 연결** (PC의 크롬·엣지): 아두이노에 펌웨어를 올리고 버튼만 누르면 연결. `play_midi.py` 없이 바로 연주
+- **연주 상태 표시**: 울림통 배치 그대로 모터를 그려서, 어느 모터가 어떤 음을 내는지, 어떤 모터끼리 겹쳐서(×2) 크게 내는지, 실제 회전 속도까지 보여 줌
+  - 장치가 연결돼 있으면 펌웨어가 보내는 **실제 상태**, 없으면 펌웨어와 똑같은 배정 로직으로 **시뮬레이션**
+- **MIDI 파일** 열기(끌어다 놓기), 속도·이조·채널 선택, **모터별 연주 기록**(피아노 롤)
+- **화면 건반·PC 키보드·MIDI 키보드**로 실시간 연주, 세기에 따라 모터 1~2개
+- **컴퓨터 스피커로 미리듣기**: 장치 없이도 소리를 들어 볼 수 있음
+
+웹 앱 소스는 `docs/app/` 에 있고, 빌드 없이 그대로 동작합니다. 직접 띄우려면 `docs` 폴더에서 `python3 -m http.server` 후 `http://localhost:8000/app/` (USB 연결은 https나 localhost에서만 됨).
+
 ## 동작 원리
 
 스테퍼모터는 STEP 신호 펄스 하나마다 회전자가 한 칸씩 "툭" 움직이고, 그 반작용으로 몸체가 진동합니다.
@@ -34,10 +49,12 @@ tools/
   ├─ play_midi.py              PC → 아두이노 MIDI 전송 (파일 / 실시간 키보드)
   └─ acoustic_calc.py          울림통·사운드홀·혼 치수 계산기
 docs/
+  ├─ app/                      ★ 웹 연주기 (Web Serial · 연주 상태 표시 · 시뮬레이션)
   ├─ hardware.md               부품 목록, 배선, 드라이버 전류 설정, 안전
   ├─ acoustic-design.md        ★ 소리 증폭 구조 설계 (울림판/울림통/혼/픽업)
   └─ prototype/                시제품 3D 모델 (scene.js 소스, prototype.html, 렌더링 그림)
 test/host/                     PC에서 돌리는 보이스 할당 테스트
+test/crosscheck.sh             펌웨어(C)와 웹 앱(JS)의 배정 결과 비교
 ```
 
 ## 빠른 시작
@@ -136,6 +153,12 @@ cd test/host && g++ -std=c++17 -I stubs alloc_test.cpp -o test_uno && ./test_uno
 
 ```bash
 cd test/host && g++ -std=c++17 -I stubs -D__AVR_ATmega2560__ alloc_test.cpp -o test_mega && ./test_mega
+```
+
+웹 앱의 자바스크립트 배정 로직이 펌웨어와 똑같이 동작하는지 무작위 명령 3만 개로 비교합니다 (g++, node, python3 필요).
+
+```bash
+test/crosscheck.sh
 ```
 
 ## 문제 해결

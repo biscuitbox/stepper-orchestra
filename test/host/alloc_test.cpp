@@ -156,6 +156,36 @@ int main() {
   CHECK(busyMotors() == 0, "demo leaves motors off");
   printf("  demo: max busy motors = %d / %d\n", maxBusy, NUM_MOTORS);
 
+  // 10-1. 상태 알림(텔레메트리) 형식
+#if TELEMETRY
+  {
+    reset();
+    Serial.out.clear();
+    sendHello();
+    std::string expectHello = "#SO,1," + std::to_string(NUM_MOTORS) + ",";
+    for (uint8_t m = 0; m < NUM_MOTORS; m++) expectHello += std::to_string(MOTOR_GROUP[m]);
+    expectHello += "," + std::to_string(UNISON_MAX) + "," + std::to_string(USE_SPLIT ? SPLIT_NOTE : 0) + "," +
+                   std::to_string(NOTE_MIN) + "," + std::to_string(NOTE_MAX) + "," + std::to_string(VELOCITY_UNISON) + "\n";
+    CHECK(Serial.out == expectHello, "hello line format");
+    printf("  hello: %s", Serial.out.c_str());
+    noteOn(0, 64, 127);
+    noteOn(10, 40, 30);
+    Serial.out.clear();
+    sendState();
+    std::string expect = "@";
+    char buf[8];
+    for (uint8_t m = 0; m < NUM_MOTORS; m++) {
+      int8_t sl = gMotor[m].slot;
+      if (sl < 0) expect += "----";
+      else { snprintf(buf, sizeof buf, "%02X%X%X", gSlot[sl].note, gSlot[sl].ch, sl); expect += buf; }
+    }
+    expect += "\n";
+    CHECK(Serial.out == expect, "state line format");
+    printf("  state: %s", Serial.out.c_str());
+    reset();
+  }
+#endif
+
   // 11. 무작위 스트레스 테스트: 노트 온/오프·벤드를 섞어 20만 번
   srand(12345);
   reset();

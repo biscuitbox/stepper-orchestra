@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <math.h>
 #include <string.h>
+#include <string>
 #define HIGH 1
 #define LOW 0
 #define OUTPUT 1
@@ -23,7 +24,17 @@ inline volatile uint8_t *fakeOut(uint8_t p) { static volatile uint8_t r[80]; ret
 #define digitalPinToBitMask(p) ((uint8_t)1)
 #define portInputRegister(p) fakePin(p)
 #define portOutputRegister(p) fakeOut(p)
-struct FakeSerial { void begin(long) {} int available() { return 0; } int read() { return -1; } };
+#define F(x) (x)
+struct FakeSerial {
+  std::string out;   // 펌웨어가 보낸 내용 (테스트에서 확인)
+  void begin(long) {}
+  int available() { return 0; }
+  int read() { return -1; }
+  void print(const char *s) { out += s; }
+  void print(int v) { out += std::to_string(v); }
+  void print(char c) { out += c; }
+  size_t write(const char *b, size_t n) { out.append(b, n); return n; }
+};
 static FakeSerial Serial;
 static uint8_t TCCR1A, TCCR1B, TIMSK1;
 static uint16_t TCNT1, OCR1A;

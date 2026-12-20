@@ -67,6 +67,11 @@ static const uint8_t MOTOR_GROUP[NUM_MOTORS] = {GROUP_MELODY, GROUP_MELODY, GROU
 // ---------------------------------------------------------------------
 #define SERIAL_BAUD 115200
 
+// 모터 상태를 USB로 PC(웹 앱)에 알림. 웹 화면에 실제 연주 상태가 표시됨
+//  부팅 시·요청(0xF9) 시: "#SO,1,<모터수>,<통 구성>,<UNISON_MAX>,<SPLIT_NOTE>,<NOTE_MIN>,<NOTE_MAX>,<VELOCITY_UNISON>"
+//  상태가 바뀔 때(최대 50번/초)와 0.5초마다: "@" + 모터마다 4글자(16진수: 노트 2 + 채널 1 + 슬롯 1, 쉬면 "----")
+#define TELEMETRY 1
+
 // 모터가 잘 내는 음역. 범위를 벗어난 음은 옥타브 단위로 접어 넣음.
 //  NEMA17 풀스텝 기준 36(C2, 65Hz) ~ 84(C6, 1047Hz) 가 무난.
 //  (NOTE_MAX - NOTE_MIN) 은 반드시 11 이상이어야 함

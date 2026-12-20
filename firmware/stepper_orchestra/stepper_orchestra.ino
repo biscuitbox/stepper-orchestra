@@ -15,6 +15,7 @@
 //       · 모터가 모자라면 겹친 모터부터 풀어서 새 음에 배정 (동시 발음 수 유지)
 //       · 울림통 나누기: 낮은 음은 베이스 통, 높은 음은 멜로디 통 모터 우선 (Mega)
 //   - 입력이 없으면 내장 데모곡 재생
+//   - 모터 상태를 USB로 알려서 웹 앱(docs/app)에 실제 연주 상태를 표시
 //
 //  대상: Arduino Uno/Nano (모터 4개), Mega 2560 (모터 8개). 설정은 config.h 참고.
 // =====================================================================
@@ -181,16 +182,29 @@ static int8_t findFreeMotor(uint8_t group, bool anyGroup) {
   return best;
 }
 
+// ---------------------------------------------------------------------
+// 상태 알림 (웹 앱 표시용)
+// ---------------------------------------------------------------------
+#if TELEMETRY
+static bool gTeleDirty = true;
+static uint32_t gTeleLastMs = 0;
+#define TELE_DIRTY() (gTeleDirty = true)
+#else
+#define TELE_DIRTY() ((void)0)
+#endif
+
 static void attachMotor(uint8_t m, int8_t s) {
   const int8_t partner = partnerOf(s, m);
   gMotor[m].slot = s;
   gMotor[m].stamp = ++gStamp;
+  TELE_DIRTY();
   motorStart(m, freqToInc(noteToHz(gSlot[s].note, gBend[gSlot[s].ch])), partner);
 }
 
 static void detachMotor(uint8_t m) {
   gMotor[m].slot = -1;
   gMotor[m].stamp = ++gStamp;
+  TELE_DIRTY();
   motorStop(m);
 }
 
@@ -448,6 +462,55 @@ static void demoUpdate() {
   }
 }
 
+#if TELEMETRY
+static void sendHello() {
+  Serial.print(F("#SO,1,"));
+  Serial.print((int)NUM_MOTORS);
+  Serial.print(',');
+  for (uint8_t m = 0; m < NUM_MOTORS; m++) Serial.print((int)MOTOR_GROUP[m]);
+  Serial.print(',');
+  Serial.print((int)UNISON_MAX);
+  Serial.print(',');
+  Serial.print((int)(USE_SPLIT ? SPLIT_NOTE : 0));
+  Serial.print(',');
+  Serial.print((int)NOTE_MIN);
+  Serial.print(',');
+  Serial.print((int)NOTE_MAX);
+  Serial.print(',');
+  Serial.print((int)VELOCITY_UNISON);
+  Serial.print('\n');
+}
+
+static void sendState() {
+  static const char HEXD[] = "0123456789ABCDEF";
+  char buf[2 + NUM_MOTORS * 4];
+  uint8_t n = 0;
+  buf[n++] = '@';
+  for (uint8_t m = 0; m < NUM_MOTORS; m++) {
+    const int8_t s = gMotor[m].slot;
+    if (s < 0) {
+      buf[n++] = '-'; buf[n++] = '-'; buf[n++] = '-'; buf[n++] = '-';
+    } else {
+      buf[n++] = HEXD[gSlot[s].note >> 4];
+      buf[n++] = HEXD[gSlot[s].note & 0x0F];
+      buf[n++] = HEXD[gSlot[s].ch & 0x0F];
+      buf[n++] = HEXD[s & 0x0F];
+    }
+  }
+  buf[n++] = '\n';
+  Serial.write(buf, n);
+}
+
+static void telemetryUpdate() {
+  const uint32_t now = millis();
+  if ((gTeleDirty && now - gTeleLastMs >= 20) || now - gTeleLastMs >= 500) {
+    sendState();
+    gTeleDirty = false;
+    gTeleLastMs = now;
+  }
+}
+#endif
+
 // ---------------------------------------------------------------------
 // MIDI 파서 (러닝 스테이터스 지원)
 // ---------------------------------------------------------------------
@@ -478,6 +541,9 @@ static void handleMessage(uint8_t type, uint8_t ch, uint8_t d0, uint8_t d1) {
 
 static void midiByte(uint8_t b) {
   if (b >= 0xF8) {                        // 실시간 메시지
+#if TELEMETRY
+    if (b == 0xF9) { sendHello(); TELE_DIRTY(); return; }   // 정보 요청 (웹 앱)
+#endif
     if (b == 0xFA) demoStart();           // Start  → 데모 재생
     else if (b == 0xFC) { demoStop(); allNotesOff(); }  // Stop → 전부 정지
     return;
@@ -524,6 +590,9 @@ void setup() {
   gDriversOn = false;
 
   Serial.begin(SERIAL_BAUD);
+#if TELEMETRY
+  sendHello();
+#endif
   setupTimer1();
 
 #if DEMO_ON_BOOT
@@ -536,6 +605,9 @@ void loop() {
   while (Serial.available() > 0) midiByte((uint8_t)Serial.read());
 
   demoUpdate();
+#if TELEMETRY
+  telemetryUpdate();
+#endif
 
   // 한동안 소리가 없으면 드라이버를 꺼서 발열·고주파 잡음 줄이기
   if (gDriversOn && millis() - gLastSoundMs > IDLE_DISABLE_MS) {
