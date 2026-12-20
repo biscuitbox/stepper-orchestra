@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 build/
+!docs/build/
 *.mid
 !examples/*.mid
 .DS_Store
