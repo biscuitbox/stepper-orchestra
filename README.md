@@ -9,7 +9,9 @@
 
 ![시제품 3D 그림](docs/prototype/images/front.png)
 
-시제품 3D 모델: [정면](docs/prototype/images/front.png) · [위](docs/prototype/images/top.png) · [모터 확대](docs/prototype/images/detail.png) · [뒤(전자부)](docs/prototype/images/rear.png) · 돌려 보기: `docs/prototype/prototype.html` 을 내려받아 브라우저로 열기
+시제품 3D 모델: [정면](docs/prototype/images/front.png) · [위](docs/prototype/images/top.png) · [모터 확대](docs/prototype/images/detail.png) · [뒤(전자부)](docs/prototype/images/rear.png) · [옆](docs/prototype/images/side.png) · 돌려 보기: `docs/prototype/prototype.html` 을 내려받아 브라우저로 열기
+
+**조립 도면 · 재단 목록:** [docs/build/](docs/build/) — 3030 재단 40개(2 m 막대 7개), 판재 재단, A3 도면 6장([PDF](docs/build/drawings.pdf))
 
 ## 웹 연주기 🎹
 
@@ -54,7 +56,8 @@ docs/
   ├─ app/                      ★ 웹 연주기 (Web Serial · 연주 상태 표시 · 시뮬레이션)
   ├─ hardware.md               부품 목록, 배선, 드라이버 전류 설정, 안전
   ├─ acoustic-design.md        ★ 소리 증폭 구조 설계 (울림판/울림통/혼/픽업)
-  └─ prototype/                시제품 3D 모델 (scene.js 소스, prototype.html, 렌더링 그림)
+  ├─ prototype/                시제품 3D 모델 (scene.js 소스, prototype.html, 렌더링 그림)
+  └─ build/                    조립 도면 · 재단 목록 (make_drawings.py → drawings.pdf/html)
 test/host/                     PC에서 돌리는 보이스 할당 테스트
 test/crosscheck.sh             펌웨어(C)와 웹 앱(JS)의 배정 결과 비교
 ```
